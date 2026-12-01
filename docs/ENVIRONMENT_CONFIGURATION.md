@@ -20,7 +20,7 @@ cp .env.example .env
 |---|---|---|---|
 | `NODE_ENV` | No | `development` | Runtime environment (`development`, `staging`, `production`) |
 | `APP_NAME` | No | `WhatsLandlord` | Application display name |
-| `APP_PORT` | No | `3000` | HTTP server port (`1–65535`) |
+| `PORT` | No | `3000` | HTTP server port (`1–65535`) |
 | `DB_HOST` | No | `localhost` | MySQL hostname |
 | `DB_PORT` | No | `3306` | MySQL port |
 | `DB_USERNAME` | No | `""` | MySQL username |

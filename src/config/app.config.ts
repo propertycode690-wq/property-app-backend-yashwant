@@ -7,7 +7,7 @@ import { parseCorsOrigins } from './cors.config';
 export const appConfig = registerAs('app', () => ({
   nodeEnv: process.env.NODE_ENV || 'development',
   name: process.env.APP_NAME || 'WhatsLandlord',
-  port: parseInt(process.env.APP_PORT || '3000', 10),
+  port: parseInt(process.env.PORT || '3000', 10),
 
   database: {
     host: process.env.DB_HOST || 'localhost',
@@ -64,9 +64,9 @@ export function validateConfig(config: Record<string, unknown>): Record<string, 
     );
   }
 
-  const port = Number(config.APP_PORT || 3000);
+  const port = Number(config.PORT || 3000);
   if (isNaN(port) || port < 1 || port > 65535) {
-    throw new Error(`APP_PORT must be a valid port number (1-65535). Received: ${config.APP_PORT}`);
+    throw new Error(`PORT must be a valid port number (1-65535). Received: ${config.PORT}`);
   }
 
   const nodeEnv = String(config.NODE_ENV || 'development');

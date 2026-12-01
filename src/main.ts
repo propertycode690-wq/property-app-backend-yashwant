@@ -11,7 +11,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const configService = app.get(ConfigService);
-  const port = configService.get<number>('APP_PORT', 3000);
+  const port = configService.get<number>('PORT', 3000);
   const appName = configService.get<string>('APP_NAME', 'WhatsLandlord');
   const nodeEnv = configService.get<string>('NODE_ENV', 'development');
   const corsOrigins = configService.get<string>('CORS_ORIGINS', '');
