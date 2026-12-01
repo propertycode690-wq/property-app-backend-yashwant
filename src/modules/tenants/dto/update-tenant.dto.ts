@@ -1,0 +1,40 @@
+import { CreateTenantDto } from './create-tenant.dto';
+
+export class UpdateTenantDto implements Partial<CreateTenantDto> {
+  firstName?: string;
+  lastName?: string;
+  preferredName?: string;
+  email?: string;
+  phone?: string;
+  alternatePhone?: string;
+  password?: string;
+  dob?: string;
+  gender?: string;
+  nationality?: string;
+  idType?: string;
+  idNumber?: string;
+  emergencyName?: string;
+  emergencyRelation?: string;
+  emergencyPhone?: string;
+  employerName?: string;
+  jobPosition?: string;
+  monthlyIncome?: string;
+  employmentStatus?: string;
+  currentAddress?: string;
+  previousAddress?: string;
+  pets?: any;
+  vehicles?: any;
+  photoFile?: string;
+  govIdFile?: string;
+  incomeProofFile?: string;
+  status?: string;
+  propertyId?: string;
+  propertyName?: string;
+  unitId?: string;
+  unitNumber?: string;
+  leaseStart?: string;
+  leaseEnd?: string;
+  monthlyRent?: number;
+  securityDeposit?: number;
+  openingBalance?: number;
+}

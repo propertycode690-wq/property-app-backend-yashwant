@@ -1,0 +1,258 @@
+import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
+import { PrismaService } from '../../database/prisma.service';
+import { CreatePropertyDto } from './dto/create-property.dto';
+import { CreateUnitDto } from './dto/create-unit.dto';
+import { Property, PropertyType, PropertyStatus, UnitStatus } from '@prisma/client';
+
+@Injectable()
+export class PropertiesService {
+  private readonly logger = new Logger(PropertiesService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findAll(companyId?: string) {
+    const where: any = {};
+    if (companyId) {
+      where.companyId = companyId;
+    }
+
+    const properties = await this.prisma.property.findMany({
+      where,
+      include: {
+        units: true,
+        company: {
+          select: { id: true, name: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // Format properties for direct consumption by frontend
+    return properties.map((prop) => {
+      const unitsCount = prop.units.length > 0 ? prop.units.length : prop.totalUnits;
+      const occupiedCount =
+        prop.units.length > 0
+          ? prop.units.filter((u) => u.status === 'OCCUPIED').length
+          : prop.occupiedUnits;
+      const occupancyRate =
+        unitsCount > 0 ? Math.round((occupiedCount / unitsCount) * 100) : 100;
+
+      const monthlyRevNum = Number(prop.monthlyRevenue) || 0;
+      const formattedRevenue =
+        monthlyRevNum > 0
+          ? `$${monthlyRevNum.toLocaleString()}`
+          : `$${(occupiedCount * 2000).toLocaleString()}`;
+
+      return {
+        id: prop.id,
+        name: prop.name,
+        type: prop.type.replace('_', ' '),
+        owner: prop.company?.name || 'Owner',
+        address: prop.city ? `${prop.address}, ${prop.city}, ${prop.state || ''}` : prop.address,
+        rawAddress: prop.address,
+        city: prop.city,
+        state: prop.state,
+        zip: prop.zip,
+        units: unitsCount,
+        occupancy: occupancyRate,
+        revenue: formattedRevenue,
+        monthlyRevenue: monthlyRevNum,
+        status: prop.status === 'OCCUPIED' || prop.status === 'PARTIALLY_OCCUPIED' ? 'Active' : 'Draft',
+        createdDate: prop.createdAt.toISOString().split('T')[0],
+        unitsList: prop.units.map((u) => ({
+          id: u.id,
+          unitNumber: u.unitNumber,
+          property: prop.name,
+          propertyId: prop.id,
+          floor: '1',
+          beds: String(u.bedrooms),
+          baths: String(u.bathrooms),
+          sqft: String(u.sqft),
+          rent: `$${Number(u.rentAmount).toLocaleString()}`,
+          rentAmount: Number(u.rentAmount),
+          tenant: 'Available',
+          status: u.status === 'OCCUPIED' ? 'Occupied' : 'Vacant',
+        })),
+      };
+    });
+  }
+
+  async findOne(id: string, companyId?: string) {
+    const property = await this.prisma.property.findFirst({
+      where: companyId ? { id, companyId } : { id },
+      include: {
+        units: {
+          include: {
+            leases: {
+              where: { status: 'ACTIVE' },
+              include: { tenant: true },
+            },
+          },
+        },
+        company: true,
+      },
+    });
+
+    if (!property) {
+      throw new NotFoundException(`Property with ID ${id} not found`);
+    }
+
+    return property;
+  }
+
+  private mapPropertyType(type?: string): PropertyType {
+    if (!type) return PropertyType.MULTI_FAMILY;
+    const clean = type.toUpperCase().replace(/[\s-]/g, '_');
+    if (clean.includes('COMMERCIAL')) return PropertyType.COMMERCIAL;
+    if (clean.includes('SINGLE')) return PropertyType.SINGLE_FAMILY;
+    if (clean.includes('CONDO')) return PropertyType.LUXURY_CONDO;
+    if (clean.includes('TOWN')) return PropertyType.TOWNHOUSE;
+    return PropertyType.MULTI_FAMILY;
+  }
+
+  async create(dto: CreatePropertyDto, userCompanyId?: string) {
+    const targetCompanyId = userCompanyId || dto.companyId;
+    if (!targetCompanyId) {
+      throw new ForbiddenException('Verified company context is required to create a property');
+    }
+
+    const typeEnum = this.mapPropertyType(dto.type);
+
+    const created = await this.prisma.property.create({
+      data: {
+        name: dto.name,
+        address: dto.address,
+        city: dto.city || 'Austin',
+        state: dto.state || 'TX',
+        zip: dto.zip || '78701',
+        type: typeEnum,
+        totalUnits: dto.totalUnits || 0,
+        occupiedUnits: dto.occupiedUnits || 0,
+        monthlyRevenue: dto.monthlyRevenue || 0.0,
+        status: dto.status || PropertyStatus.OCCUPIED,
+        manager: dto.manager || 'Amalfi Arvelo Castillo',
+        description: dto.description,
+        companyId: targetCompanyId,
+      },
+      include: {
+        units: true,
+      },
+    });
+
+    return created;
+  }
+
+  async update(id: string, dto: Partial<CreatePropertyDto>, companyId?: string) {
+    await this.findOne(id, companyId);
+
+    const data: any = {};
+    if (dto.name !== undefined) data.name = dto.name;
+    if (dto.address !== undefined) data.address = dto.address;
+    if (dto.city !== undefined) data.city = dto.city;
+    if (dto.state !== undefined) data.state = dto.state;
+    if (dto.zip !== undefined) data.zip = dto.zip;
+    if (dto.totalUnits !== undefined) data.totalUnits = dto.totalUnits;
+    if (dto.occupiedUnits !== undefined) data.occupiedUnits = dto.occupiedUnits;
+    if (dto.monthlyRevenue !== undefined) data.monthlyRevenue = dto.monthlyRevenue;
+    if (dto.manager !== undefined) data.manager = dto.manager;
+    if (dto.description !== undefined) data.description = dto.description;
+    if (dto.status !== undefined) data.status = dto.status;
+    if (dto.type !== undefined) data.type = this.mapPropertyType(dto.type);
+
+    return this.prisma.property.update({
+      where: { id },
+      data,
+    });
+  }
+
+  async delete(id: string, companyId?: string) {
+    await this.findOne(id, companyId);
+    return this.prisma.property.delete({
+      where: { id },
+    });
+  }
+
+  async createUnit(propertyId: string, dto: CreateUnitDto, companyId?: string) {
+    const property = await this.findOne(propertyId, companyId);
+
+    const unit = await this.prisma.propertyUnit.create({
+      data: {
+        propertyId: property.id,
+        unitNumber: dto.unitNumber,
+        bedrooms: dto.bedrooms || 1,
+        bathrooms: dto.bathrooms || 1.0,
+        sqft: dto.sqft || 650,
+        rentAmount: dto.rentAmount,
+        status: dto.status || UnitStatus.VACANT,
+      },
+    });
+
+    // Update total units count on property
+    await this.prisma.property.update({
+      where: { id: propertyId },
+      data: {
+        totalUnits: { increment: 1 },
+      },
+    });
+
+    return unit;
+  }
+
+  async getUnits(propertyId: string, companyId?: string) {
+    await this.findOne(propertyId, companyId);
+    return this.prisma.propertyUnit.findMany({
+      where: { propertyId },
+      include: {
+        leases: {
+          where: { status: 'ACTIVE' },
+          include: { tenant: true },
+        },
+      },
+    });
+  }
+
+  async updateUnit(unitId: string, dto: Partial<CreateUnitDto>, companyId?: string) {
+    const existing = await this.prisma.propertyUnit.findFirst({
+      where: companyId ? { id: unitId, property: { companyId } } : { id: unitId },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Unit with ID ${unitId} not found`);
+    }
+
+    return this.prisma.propertyUnit.update({
+      where: { id: unitId },
+      data: {
+        unitNumber: dto.unitNumber,
+        bedrooms: dto.bedrooms,
+        bathrooms: dto.bathrooms,
+        sqft: dto.sqft,
+        rentAmount: dto.rentAmount,
+        status: dto.status,
+      },
+    });
+  }
+
+  async deleteUnit(unitId: string, companyId?: string) {
+    const existing = await this.prisma.propertyUnit.findFirst({
+      where: companyId ? { id: unitId, property: { companyId } } : { id: unitId },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Unit with ID ${unitId} not found`);
+    }
+
+    const deleted = await this.prisma.propertyUnit.delete({
+      where: { id: unitId },
+    });
+
+    await this.prisma.property
+      .update({
+        where: { id: existing.propertyId },
+        data: {
+          totalUnits: { decrement: 1 },
+        },
+      })
+      .catch(() => {});
+
+    return deleted;
+  }
+}
