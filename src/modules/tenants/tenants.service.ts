@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
@@ -11,21 +17,39 @@ export class TenantsService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  private buildCompanyScopeWhere(companyId?: string): Prisma.TenantWhereInput | undefined {
+  private buildCompanyScopeWhere(
+    companyId?: string,
+    managerId?: string,
+  ): Prisma.TenantWhereInput | undefined {
+    if (managerId) {
+      return {
+        leases: {
+          some: {
+            unit: {
+              property: {
+                ...(companyId ? { companyId } : {}),
+                managerId,
+              },
+            },
+          },
+        },
+      };
+    }
     if (!companyId) {
       return undefined;
     }
     return {
       OR: [
+        { companyId },
         { user: { companyId } },
         { leases: { some: { unit: { property: { companyId } } } } },
       ],
     };
   }
 
-  async findAll(companyId?: string) {
+  async findAll(companyId?: string, managerId?: string) {
     const tenants = await this.prisma.tenant.findMany({
-      where: this.buildCompanyScopeWhere(companyId),
+      where: this.buildCompanyScopeWhere(companyId, managerId),
       include: {
         leases: {
           where: { status: 'ACTIVE' },
@@ -95,10 +119,9 @@ export class TenantsService {
     });
   }
 
-  async findOne(id: string, companyId?: string) {
-    const where: Prisma.TenantWhereInput = companyId
-      ? { AND: [{ id }, this.buildCompanyScopeWhere(companyId)!] }
-      : { id };
+  async findOne(id: string, companyId?: string, managerId?: string) {
+    const scopeWhere = this.buildCompanyScopeWhere(companyId, managerId);
+    const where: Prisma.TenantWhereInput = scopeWhere ? { AND: [{ id }, scopeWhere] } : { id };
 
     const tenant = await this.prisma.tenant.findFirst({
       where,
@@ -124,8 +147,16 @@ export class TenantsService {
     return tenant;
   }
 
-  async create(dto: CreateTenantDto, companyId?: string) {
-    if (!companyId) {
+  async create(dto: CreateTenantDto, companyId?: string, managerId?: string) {
+    let resolvedCompanyId = companyId;
+    if (!resolvedCompanyId && dto.unitId) {
+      const unit = await this.prisma.propertyUnit.findUnique({
+        where: { id: dto.unitId },
+        include: { property: { select: { companyId: true } } },
+      });
+      resolvedCompanyId = unit?.property?.companyId;
+    }
+    if (!resolvedCompanyId) {
       throw new ForbiddenException('Verified company context is required to create a tenant');
     }
 
@@ -150,12 +181,12 @@ export class TenantsService {
             fullName,
             phone: dto.phone,
             role: UserRole.TENANT,
-            companyId,
+            companyId: resolvedCompanyId,
           },
         });
         userId = createdUser.id;
       } else {
-        if (existingUser.companyId && existingUser.companyId !== companyId) {
+        if (existingUser.companyId && existingUser.companyId !== resolvedCompanyId) {
           throw new ForbiddenException('Cannot link a user belonging to another company');
         }
         userId = existingUser.id;
@@ -166,6 +197,7 @@ export class TenantsService {
     const tenant = await this.prisma.tenant.create({
       data: {
         userId,
+        companyId: resolvedCompanyId,
         name: fullName,
         email: dto.email.toLowerCase().trim(),
         phone: dto.phone,
@@ -194,13 +226,17 @@ export class TenantsService {
       },
     });
 
-    // 3. Link Lease to Unit if unitId or propertyId/unitNumber provided (scoped to companyId)
+    // 3. Link Lease to Unit if unitId or propertyId/unitNumber provided (scoped to resolvedCompanyId)
     let targetUnitId = dto.unitId;
     if (!targetUnitId && dto.unitNumber) {
       let propId = dto.propertyId;
       if (!propId && dto.propertyName) {
         const prop = await this.prisma.property.findFirst({
-          where: { name: dto.propertyName, companyId },
+          where: {
+            name: dto.propertyName,
+            companyId: resolvedCompanyId,
+            ...(managerId ? { managerId } : {}),
+          },
         });
         propId = prop?.id;
       }
@@ -210,14 +246,23 @@ export class TenantsService {
           where: {
             propertyId: propId,
             unitNumber: dto.unitNumber,
-            property: { companyId },
+            property: {
+              companyId: resolvedCompanyId,
+              ...(managerId ? { managerId } : {}),
+            },
           },
         });
         targetUnitId = unit?.id;
       }
     } else if (targetUnitId) {
       const ownedUnit = await this.prisma.propertyUnit.findFirst({
-        where: { id: targetUnitId, property: { companyId } },
+        where: {
+          id: targetUnitId,
+          property: {
+            companyId: resolvedCompanyId,
+            ...(managerId ? { managerId } : {}),
+          },
+        },
       });
       if (!ownedUnit) {
         throw new NotFoundException('Property unit not found');
@@ -249,11 +294,11 @@ export class TenantsService {
       });
     }
 
-    return this.findOne(tenant.id, companyId);
+    return this.findOne(tenant.id, resolvedCompanyId);
   }
 
-  async update(id: string, dto: UpdateTenantDto, companyId?: string) {
-    await this.findOne(id, companyId);
+  async update(id: string, dto: UpdateTenantDto, companyId?: string, managerId?: string) {
+    await this.findOne(id, companyId, managerId);
 
     const updateData: any = {};
     if (dto.firstName || dto.lastName) {
@@ -290,11 +335,11 @@ export class TenantsService {
       data: updateData,
     });
 
-    return this.findOne(id, companyId);
+    return this.findOne(id, companyId, managerId);
   }
 
-  async delete(id: string, companyId?: string) {
-    const tenant = await this.findOne(id, companyId);
+  async delete(id: string, companyId?: string, managerId?: string) {
+    const tenant = await this.findOne(id, companyId, managerId);
 
     // Free up units associated with active leases
     for (const lease of tenant.leases) {
@@ -311,5 +356,280 @@ export class TenantsService {
     return this.prisma.tenant.delete({
       where: { id },
     });
+  }
+
+  async findMe(userId?: string) {
+    if (!userId) {
+      throw new NotFoundException('Authenticated user not found');
+    }
+    const tenant = await this.prisma.tenant.findFirst({
+      where: { userId },
+      include: {
+        leases: {
+          orderBy: { createdAt: 'desc' },
+          include: { unit: { include: { property: true } } },
+        },
+      },
+    });
+    if (!tenant) {
+      throw new NotFoundException('Tenant profile not found for this user');
+    }
+    return tenant;
+  }
+
+  private buildServiceTenantFilter(
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ): Record<string, unknown> | undefined {
+    const role = user?.role?.toUpperCase();
+    if (role === 'PROPERTY_MANAGER' && user?.id) {
+      return {
+        leases: {
+          some: {
+            unit: {
+              property: {
+                ...(companyId ? { companyId } : {}),
+                managerId: user.id,
+              },
+            },
+          },
+        },
+      };
+    }
+    if (role === 'OWNER' && user?.id) {
+      return {
+        leases: {
+          some: {
+            unit: {
+              property: {
+                ...(companyId ? { companyId } : {}),
+                ownerId: user.id,
+              },
+            },
+          },
+        },
+      };
+    }
+    return undefined;
+  }
+
+  private buildServiceRecordWhere(
+    id: string,
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ): Record<string, unknown> {
+    const where: Record<string, unknown> = { id };
+    if (companyId) where.companyId = companyId;
+    const tenantScope = this.buildServiceTenantFilter(companyId, user);
+    if (tenantScope) where.tenant = tenantScope;
+    return where;
+  }
+
+  private async resolveTenantIdForService(
+    companyId: string | undefined,
+    user?: { id?: string; role?: string },
+    requestedTenantId?: string,
+  ): Promise<string> {
+    const role = user?.role?.toUpperCase();
+    if (role === 'TENANT' && user?.id) {
+      const own = await this.prisma.tenant.findFirst({ where: { userId: user.id } });
+      if (!own) throw new NotFoundException('Tenant profile not found');
+      return own.id;
+    }
+    if (!requestedTenantId) {
+      throw new BadRequestException('tenantId is required');
+    }
+    const tenantScope = this.buildServiceTenantFilter(companyId, user);
+    const where: Record<string, unknown> = tenantScope
+      ? { id: requestedTenantId, ...tenantScope }
+      : companyId
+        ? {
+            id: requestedTenantId,
+            OR: [
+              { companyId },
+              { user: { companyId } },
+              { leases: { some: { unit: { property: { companyId } } } } },
+            ],
+          }
+        : { id: requestedTenantId };
+
+    const tenant = await this.prisma.tenant.findFirst({ where });
+    if (!tenant) throw new NotFoundException('Tenant not found');
+    return tenant.id;
+  }
+
+  async listGatePasses(
+    companyId?: string,
+    user?: { id?: string; role?: string },
+    tenantId?: string,
+  ) {
+    const where: Record<string, unknown> = {};
+    if (companyId) where.companyId = companyId;
+    if (user?.role?.toUpperCase() === 'TENANT' && user.id) {
+      where.tenant = { userId: user.id };
+    } else {
+      if (tenantId) where.tenantId = tenantId;
+      const tenantScope = this.buildServiceTenantFilter(companyId, user);
+      if (tenantScope) where.tenant = tenantScope;
+    }
+    return this.prisma.visitorPass.findMany({
+      where,
+      include: { tenant: { select: { id: true, name: true } } },
+      orderBy: { visitDate: 'desc' },
+    });
+  }
+
+  async createGatePass(
+    dto: {
+      tenantId?: string;
+      visitorName: string;
+      visitorPhone?: string;
+      purpose?: string;
+      visitDate: string;
+    },
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    if (!companyId) throw new ForbiddenException('Verified company context is required');
+    const tenantId = await this.resolveTenantIdForService(companyId, user, dto.tenantId);
+    const passCode = `GP-${Math.floor(100000 + Math.random() * 900000)}`;
+    return this.prisma.visitorPass.create({
+      data: {
+        companyId,
+        tenantId,
+        visitorName: dto.visitorName,
+        visitorPhone: dto.visitorPhone || null,
+        purpose: dto.purpose || null,
+        visitDate: new Date(dto.visitDate),
+        passCode,
+        status: 'ACTIVE',
+      },
+    });
+  }
+
+  async updateGatePass(
+    id: string,
+    dto: { status?: string; visitorName?: string; purpose?: string; visitDate?: string },
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    const existing = await this.prisma.visitorPass.findFirst({
+      where: this.buildServiceRecordWhere(id, companyId, user),
+      include: { tenant: { select: { userId: true } } },
+    });
+    if (!existing) throw new NotFoundException('Visitor pass not found');
+    if (user?.role?.toUpperCase() === 'TENANT' && existing.tenant.userId !== user.id) {
+      throw new ForbiddenException('Cannot modify another tenant visitor pass');
+    }
+    return this.prisma.visitorPass.update({
+      where: { id },
+      data: {
+        ...(dto.status !== undefined ? { status: dto.status } : {}),
+        ...(dto.visitorName !== undefined ? { visitorName: dto.visitorName } : {}),
+        ...(dto.purpose !== undefined ? { purpose: dto.purpose } : {}),
+        ...(dto.visitDate !== undefined ? { visitDate: new Date(dto.visitDate) } : {}),
+      },
+    });
+  }
+
+  async deleteGatePass(
+    id: string,
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    const existing = await this.prisma.visitorPass.findFirst({
+      where: this.buildServiceRecordWhere(id, companyId, user),
+      include: { tenant: { select: { userId: true } } },
+    });
+    if (!existing) throw new NotFoundException('Visitor pass not found');
+    if (user?.role?.toUpperCase() === 'TENANT' && existing.tenant.userId !== user.id) {
+      throw new ForbiddenException('Cannot delete another tenant visitor pass');
+    }
+    await this.prisma.visitorPass.delete({ where: { id } });
+    return { deleted: true, id };
+  }
+
+  async listPackages(
+    companyId?: string,
+    user?: { id?: string; role?: string },
+    tenantId?: string,
+  ) {
+    const where: Record<string, unknown> = {};
+    if (companyId) where.companyId = companyId;
+    if (user?.role?.toUpperCase() === 'TENANT' && user.id) {
+      where.tenant = { userId: user.id };
+    } else {
+      if (tenantId) where.tenantId = tenantId;
+      const tenantScope = this.buildServiceTenantFilter(companyId, user);
+      if (tenantScope) where.tenant = tenantScope;
+    }
+    return this.prisma.packageDelivery.findMany({
+      where,
+      include: { tenant: { select: { id: true, name: true } } },
+      orderBy: { receivedAt: 'desc' },
+    });
+  }
+
+  async createPackage(
+    dto: {
+      tenantId: string;
+      carrier: string;
+      trackingNo?: string;
+      description?: string;
+      lockerCode?: string;
+    },
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    if (!companyId) throw new ForbiddenException('Verified company context is required');
+    const tenantId = await this.resolveTenantIdForService(companyId, user, dto.tenantId);
+    return this.prisma.packageDelivery.create({
+      data: {
+        companyId,
+        tenantId,
+        carrier: dto.carrier,
+        trackingNo: dto.trackingNo || null,
+        description: dto.description || null,
+        lockerCode: dto.lockerCode || `L-${Math.floor(100 + Math.random() * 900)}`,
+        status: 'RECEIVED',
+      },
+    });
+  }
+
+  async updatePackage(
+    id: string,
+    dto: { status?: string; lockerCode?: string },
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    const existing = await this.prisma.packageDelivery.findFirst({
+      where: this.buildServiceRecordWhere(id, companyId, user),
+      include: { tenant: { select: { userId: true } } },
+    });
+    if (!existing) throw new NotFoundException('Package delivery not found');
+    if (user?.role?.toUpperCase() === 'TENANT' && existing.tenant.userId !== user.id) {
+      throw new ForbiddenException('Cannot modify another tenant package');
+    }
+    return this.prisma.packageDelivery.update({
+      where: { id },
+      data: {
+        ...(dto.status !== undefined ? { status: dto.status } : {}),
+        ...(dto.lockerCode !== undefined ? { lockerCode: dto.lockerCode } : {}),
+        ...(dto.status === 'COLLECTED' ? { collectedAt: new Date() } : {}),
+      },
+    });
+  }
+
+  async deletePackage(
+    id: string,
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ) {
+    const existing = await this.prisma.packageDelivery.findFirst({
+      where: this.buildServiceRecordWhere(id, companyId, user),
+    });
+    if (!existing) throw new NotFoundException('Package delivery not found');
+    await this.prisma.packageDelivery.delete({ where: { id } });
+    return { deleted: true, id };
   }
 }

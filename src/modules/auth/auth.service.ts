@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   UnauthorizedException,
   ConflictException,
@@ -37,7 +38,10 @@ export class AuthService {
 
     const isMatch = await bcrypt.compare(pass, user.passwordHash);
     if (isMatch) {
-      const { passwordHash, ...result } = user;
+      if (!user.isVerified) {
+        throw new UnauthorizedException('Account is suspended or inactive');
+      }
+      const { passwordHash: _passwordHash, ...result } = user;
       return result;
     }
     return null;
@@ -146,5 +150,46 @@ export class AuthService {
       throw new UnauthorizedException('User profile not found');
     }
     return user;
+  }
+
+  async updateProfile(
+    userId: string,
+    dto: {
+      fullName?: string;
+      phone?: string;
+      email?: string;
+      entityName?: string;
+      taxId?: string;
+      payoutBankAccount?: string;
+    },
+  ) {
+    return this.usersService.updateProfile(userId, dto);
+  }
+
+  async changePassword(userId: string, currentPassword: string, newPassword: string) {
+    if (!currentPassword || !newPassword) {
+      throw new BadRequestException('Current password and new password are required');
+    }
+    if (newPassword.trim().length < 8) {
+      throw new BadRequestException('New password must be at least 8 characters');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new UnauthorizedException('User account not found');
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isMatch) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash },
+    });
+
+    return { success: true, message: 'Password updated successfully' };
   }
 }

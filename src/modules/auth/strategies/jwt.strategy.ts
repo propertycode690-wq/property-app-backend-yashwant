@@ -33,6 +33,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user) {
       throw new UnauthorizedException('User account no longer exists');
     }
+    if (!user.isVerified) {
+      throw new UnauthorizedException('Account is suspended or inactive');
+    }
     return {
       id: user.id,
       email: user.email,

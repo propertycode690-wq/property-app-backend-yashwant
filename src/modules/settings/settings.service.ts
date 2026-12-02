@@ -31,6 +31,7 @@ export class SettingsService {
   async updateForCompany(
     companyId: string | undefined,
     dto: {
+      companyName?: string;
       lateFeeType?: string;
       lateFeeAmount?: number;
       gracePeriodDays?: number;
@@ -41,7 +42,15 @@ export class SettingsService {
       throw new ForbiddenException('Verified company context is required');
     }
 
-    return this.prisma.companySetting.upsert({
+    const trimmedName = typeof dto.companyName === 'string' ? dto.companyName.trim() : '';
+    if (trimmedName) {
+      await this.prisma.company.update({
+        where: { id: companyId },
+        data: { name: trimmedName },
+      });
+    }
+
+    const updated = await this.prisma.companySetting.upsert({
       where: { companyId },
       create: {
         companyId,
@@ -57,5 +66,10 @@ export class SettingsService {
         ...(dto.mgmtFeePct !== undefined ? { mgmtFeePct: dto.mgmtFeePct } : {}),
       },
     });
+
+    return {
+      ...updated,
+      ...(trimmedName ? { companyName: trimmedName } : {}),
+    };
   }
 }

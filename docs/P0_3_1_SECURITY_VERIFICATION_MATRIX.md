@@ -1,0 +1,17 @@
+# P0.3.1 Security Verification Matrix
+
+**Date:** 2026-12-02  
+**Test Suite:** `backend/src/modules/p03-1-security.spec.ts` (10 tests, all passing under `npm test -- --no-coverage`)
+
+| # | Area | Control / Invariant Verified | Source Location | Test Assertion in `p03-1-security.spec.ts` | Status |
+|---|---|---|---|---|---|
+| 1 | Tenant Creation (`TenantsService.create`) | Persists `companyId` on `user.create` and `tenant.create` when `companyId` is provided | `tenants.service.ts` (`create`) | Asserts `prisma.user.create` and `prisma.tenant.create` receive `data.companyId: 'comp-a'` | VERIFIED |
+| 2 | Tenant Creation (`SUPER_ADMIN`) | Infers `resolvedCompanyId` from `unitId` when `companyId` is undefined and uses it consistently | `tenants.service.ts` (`create`) | Asserts `resolvedCompanyId: 'comp-inferred'` on `user.create`, `tenant.create`, and `propertyUnit.findFirst` | VERIFIED |
+| 3 | Tenant Creation (`PROPERTY_MANAGER`) | Enforces `managerId` on `propertyUnit.findFirst` when `unitId` is provided | `tenants.controller.ts` (`create`), `tenants.service.ts` (`create`) | Expects `NotFoundException` and asserts `propertyUnit.findFirst` `where: { id: 'unit-other-mgr', property: { companyId: 'comp-a', managerId: 'mgr-1' } }` | VERIFIED |
+| 4 | Gate Passes (`listGatePasses`) | Scopes `PROPERTY_MANAGER` list queries via `tenant.leases.some.unit.property.managerId` | `tenants.service.ts` (`listGatePasses`, `buildServiceTenantFilter`) | Asserts `visitorPass.findMany` `where.tenant.leases.some.unit.property` equals `{ companyId: 'comp-a', managerId: 'mgr-1' }` | VERIFIED |
+| 5 | Gate Passes (`createGatePass`) | Blocks `PROPERTY_MANAGER` from creating gate passes for unmanaged tenants | `tenants.service.ts` (`createGatePass`, `resolveTenantIdForService`) | Expects `NotFoundException` and asserts `tenant.findFirst` `where.leases.some.unit.property.managerId: 'mgr-1'` | VERIFIED |
+| 6 | Gate Passes (`updateGatePass`, `deleteGatePass`) | Scopes visitor pass lookup to `managerId` for `PROPERTY_MANAGER` | `tenants.service.ts` (`updateGatePass`, `deleteGatePass`, `buildServiceRecordWhere`) | Expects `NotFoundException` and asserts both `visitorPass.findFirst` calls include `tenant.leases.some.unit.property.managerId: 'mgr-1'` | VERIFIED |
+| 7 | Packages (`listPackages`, `createPackage`, `updatePackage`, `deletePackage`) | Scopes package list, tenant resolution, update, and delete to `managerId` for `PROPERTY_MANAGER` | `tenants.controller.ts`, `tenants.service.ts` | Asserts `packageDelivery.findMany`, `tenant.findFirst`, and `packageDelivery.findFirst` include `managerId: 'mgr-1'` | VERIFIED |
+| 8 | Property Update (`PropertiesService.update`) | Rejects cross-company `managerId` FK assignment | `properties.service.ts` (`update`) | Expects `NotFoundException`, asserts `user.findFirst` `where: { id: 'mgr-comp-b', companyId: 'comp-a' }`, and `property.update` not called | VERIFIED |
+| 9 | Property Update (`PropertiesService.update`) | Rejects cross-company `ownerId` FK assignment | `properties.service.ts` (`update`) | Expects `NotFoundException`, asserts `user.findFirst` `where: { id: 'owner-comp-b', companyId: 'comp-a' }`, and `property.update` not called | VERIFIED |
+| 10 | Property Update (`PROPERTY_MANAGER`) | Blocks `PROPERTY_MANAGER` from reassigning `ownerId` | `properties.service.ts` (`update`) | Expects `ForbiddenException` and asserts `property.update` not called | VERIFIED |

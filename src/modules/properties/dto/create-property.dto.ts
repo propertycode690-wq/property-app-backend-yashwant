@@ -6,7 +6,7 @@ import {
   IsEnum,
   Min,
 } from 'class-validator';
-import { PropertyType, PropertyStatus } from '@prisma/client';
+import { PropertyStatus } from '@prisma/client';
 
 export class CreatePropertyDto {
   @IsString()
@@ -55,6 +55,14 @@ export class CreatePropertyDto {
   @IsString()
   @IsOptional()
   manager?: string;
+
+  @IsString()
+  @IsOptional()
+  managerId?: string;
+
+  @IsString()
+  @IsOptional()
+  ownerId?: string;
 
   @IsString()
   @IsOptional()

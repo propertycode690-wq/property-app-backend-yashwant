@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nest
 import { PrismaService } from '../../database/prisma.service';
 import { CreatePropertyDto } from './dto/create-property.dto';
 import { CreateUnitDto } from './dto/create-unit.dto';
-import { Property, PropertyType, PropertyStatus, UnitStatus } from '@prisma/client';
+import { PropertyType, PropertyStatus, UnitStatus } from '@prisma/client';
 
 @Injectable()
 export class PropertiesService {
@@ -10,10 +10,16 @@ export class PropertiesService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async findAll(companyId?: string) {
+  async findAll(companyId?: string, managerId?: string, ownerId?: string) {
     const where: any = {};
     if (companyId) {
       where.companyId = companyId;
+    }
+    if (managerId) {
+      where.managerId = managerId;
+    }
+    if (ownerId) {
+      where.ownerId = ownerId;
     }
 
     const properties = await this.prisma.property.findMany({
@@ -22,6 +28,9 @@ export class PropertiesService {
         units: true,
         company: {
           select: { id: true, name: true },
+        },
+        owner: {
+          select: { id: true, fullName: true },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -38,16 +47,14 @@ export class PropertiesService {
         unitsCount > 0 ? Math.round((occupiedCount / unitsCount) * 100) : 100;
 
       const monthlyRevNum = Number(prop.monthlyRevenue) || 0;
-      const formattedRevenue =
-        monthlyRevNum > 0
-          ? `$${monthlyRevNum.toLocaleString()}`
-          : `$${(occupiedCount * 2000).toLocaleString()}`;
+      const formattedRevenue = `$${monthlyRevNum.toLocaleString()}`;
 
       return {
         id: prop.id,
         name: prop.name,
         type: prop.type.replace('_', ' '),
-        owner: prop.company?.name || 'Owner',
+        owner: prop.owner?.fullName || prop.company?.name || 'Owner',
+        ownerId: prop.ownerId || null,
         address: prop.city ? `${prop.address}, ${prop.city}, ${prop.state || ''}` : prop.address,
         rawAddress: prop.address,
         city: prop.city,
@@ -58,6 +65,8 @@ export class PropertiesService {
         revenue: formattedRevenue,
         monthlyRevenue: monthlyRevNum,
         status: prop.status === 'OCCUPIED' || prop.status === 'PARTIALLY_OCCUPIED' ? 'Active' : 'Draft',
+        managerId: prop.managerId || null,
+        manager: prop.manager || 'Unassigned',
         createdDate: prop.createdAt.toISOString().split('T')[0],
         unitsList: prop.units.map((u) => ({
           id: u.id,
@@ -77,9 +86,14 @@ export class PropertiesService {
     });
   }
 
-  async findOne(id: string, companyId?: string) {
+  async findOne(id: string, companyId?: string, managerId?: string, ownerId?: string) {
+    const where: any = { id };
+    if (companyId) where.companyId = companyId;
+    if (managerId) where.managerId = managerId;
+    if (ownerId) where.ownerId = ownerId;
+
     const property = await this.prisma.property.findFirst({
-      where: companyId ? { id, companyId } : { id },
+      where,
       include: {
         units: {
           include: {
@@ -110,13 +124,29 @@ export class PropertiesService {
     return PropertyType.MULTI_FAMILY;
   }
 
-  async create(dto: CreatePropertyDto, userCompanyId?: string) {
+  async create(dto: CreatePropertyDto, userCompanyId?: string, actingManagerId?: string) {
     const targetCompanyId = userCompanyId || dto.companyId;
     if (!targetCompanyId) {
       throw new ForbiddenException('Verified company context is required to create a property');
     }
 
     const typeEnum = this.mapPropertyType(dto.type);
+    const resolvedManagerId = actingManagerId || dto.managerId || null;
+
+    if (resolvedManagerId) {
+      const mgr = await this.prisma.user.findFirst({
+        where: { id: resolvedManagerId, companyId: targetCompanyId },
+        select: { id: true },
+      });
+      if (!mgr) throw new NotFoundException('Assigned manager not found in company');
+    }
+    if (dto.ownerId) {
+      const owner = await this.prisma.user.findFirst({
+        where: { id: dto.ownerId, companyId: targetCompanyId },
+        select: { id: true },
+      });
+      if (!owner) throw new NotFoundException('Assigned owner not found in company');
+    }
 
     const created = await this.prisma.property.create({
       data: {
@@ -130,7 +160,9 @@ export class PropertiesService {
         occupiedUnits: dto.occupiedUnits || 0,
         monthlyRevenue: dto.monthlyRevenue || 0.0,
         status: dto.status || PropertyStatus.OCCUPIED,
-        manager: dto.manager || 'Amalfi Arvelo Castillo',
+        manager: dto.manager || 'Assigned Manager',
+        managerId: resolvedManagerId,
+        ownerId: dto.ownerId || null,
         description: dto.description,
         companyId: targetCompanyId,
       },
@@ -142,8 +174,36 @@ export class PropertiesService {
     return created;
   }
 
-  async update(id: string, dto: Partial<CreatePropertyDto>, companyId?: string) {
-    await this.findOne(id, companyId);
+  async update(
+    id: string,
+    dto: Partial<CreatePropertyDto>,
+    companyId?: string,
+    managerId?: string,
+  ) {
+    const existing = await this.findOne(id, companyId, managerId);
+    const targetCompanyId = companyId || existing.companyId;
+
+    if (dto.managerId && !managerId) {
+      const mgr = await this.prisma.user.findFirst({
+        where: { id: dto.managerId, companyId: targetCompanyId },
+        select: { id: true },
+      });
+      if (!mgr) throw new NotFoundException('Assigned manager not found in company');
+    }
+    if (dto.ownerId !== undefined) {
+      const normalizedIncomingOwnerId = dto.ownerId || null;
+      const currentOwnerId = existing.ownerId || null;
+      if (managerId && normalizedIncomingOwnerId !== currentOwnerId) {
+        throw new ForbiddenException('Property managers cannot reassign property ownership');
+      }
+      if (dto.ownerId) {
+        const owner = await this.prisma.user.findFirst({
+          where: { id: dto.ownerId, companyId: targetCompanyId },
+          select: { id: true },
+        });
+        if (!owner) throw new NotFoundException('Assigned owner not found in company');
+      }
+    }
 
     const data: any = {};
     if (dto.name !== undefined) data.name = dto.name;
@@ -155,6 +215,8 @@ export class PropertiesService {
     if (dto.occupiedUnits !== undefined) data.occupiedUnits = dto.occupiedUnits;
     if (dto.monthlyRevenue !== undefined) data.monthlyRevenue = dto.monthlyRevenue;
     if (dto.manager !== undefined) data.manager = dto.manager;
+    if (dto.managerId !== undefined && !managerId) data.managerId = dto.managerId || null;
+    if (dto.ownerId !== undefined && !managerId) data.ownerId = dto.ownerId || null;
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.type !== undefined) data.type = this.mapPropertyType(dto.type);
@@ -165,15 +227,20 @@ export class PropertiesService {
     });
   }
 
-  async delete(id: string, companyId?: string) {
-    await this.findOne(id, companyId);
+  async delete(id: string, companyId?: string, managerId?: string) {
+    await this.findOne(id, companyId, managerId);
     return this.prisma.property.delete({
       where: { id },
     });
   }
 
-  async createUnit(propertyId: string, dto: CreateUnitDto, companyId?: string) {
-    const property = await this.findOne(propertyId, companyId);
+  async createUnit(
+    propertyId: string,
+    dto: CreateUnitDto,
+    companyId?: string,
+    managerId?: string,
+  ) {
+    const property = await this.findOne(propertyId, companyId, managerId);
 
     const unit = await this.prisma.propertyUnit.create({
       data: {
@@ -198,8 +265,8 @@ export class PropertiesService {
     return unit;
   }
 
-  async getUnits(propertyId: string, companyId?: string) {
-    await this.findOne(propertyId, companyId);
+  async getUnits(propertyId: string, companyId?: string, managerId?: string, ownerId?: string) {
+    await this.findOne(propertyId, companyId, managerId, ownerId);
     return this.prisma.propertyUnit.findMany({
       where: { propertyId },
       include: {
@@ -211,9 +278,17 @@ export class PropertiesService {
     });
   }
 
-  async updateUnit(unitId: string, dto: Partial<CreateUnitDto>, companyId?: string) {
+  async updateUnit(
+    unitId: string,
+    dto: Partial<CreateUnitDto>,
+    companyId?: string,
+    managerId?: string,
+  ) {
+    const propFilter: any = {};
+    if (companyId) propFilter.companyId = companyId;
+    if (managerId) propFilter.managerId = managerId;
     const existing = await this.prisma.propertyUnit.findFirst({
-      where: companyId ? { id: unitId, property: { companyId } } : { id: unitId },
+      where: Object.keys(propFilter).length > 0 ? { id: unitId, property: propFilter } : { id: unitId },
     });
     if (!existing) {
       throw new NotFoundException(`Unit with ID ${unitId} not found`);
@@ -232,9 +307,12 @@ export class PropertiesService {
     });
   }
 
-  async deleteUnit(unitId: string, companyId?: string) {
+  async deleteUnit(unitId: string, companyId?: string, managerId?: string) {
+    const propFilter: any = {};
+    if (companyId) propFilter.companyId = companyId;
+    if (managerId) propFilter.managerId = managerId;
     const existing = await this.prisma.propertyUnit.findFirst({
-      where: companyId ? { id: unitId, property: { companyId } } : { id: unitId },
+      where: Object.keys(propFilter).length > 0 ? { id: unitId, property: propFilter } : { id: unitId },
     });
     if (!existing) {
       throw new NotFoundException(`Unit with ID ${unitId} not found`);

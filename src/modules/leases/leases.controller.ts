@@ -7,15 +7,19 @@ import {
   Body,
   Param,
   Query,
+  Res,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
-import { LeaseStatus } from '@prisma/client';
+import { createReadStream } from 'fs';
+import type { Response } from 'express';
 import { LeasesService } from './leases.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CompanyScopeGuard } from '../../common/guards/company-scope.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { CreateLeaseDto, UpdateLeaseStatusDto } from './dto/lease.dto';
 
 @UseGuards(JwtAuthGuard, CompanyScopeGuard, RolesGuard)
 @Controller('leases')
@@ -38,43 +42,99 @@ export class LeasesController {
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    const tenantUserId = user?.role?.toUpperCase() === 'TENANT' ? user.id : undefined;
-    return this.leasesService.findAll(this.resolveCompanyId(user, companyId), tenantUserId);
+    const role = user?.role?.toUpperCase();
+    const tenantUserId = role === 'TENANT' ? user?.id : undefined;
+    const managerId = role === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    const ownerId = role === 'OWNER' ? user?.id : undefined;
+    return this.leasesService.findAll(
+      this.resolveCompanyId(user, companyId),
+      tenantUserId,
+      managerId,
+      ownerId,
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
   @Post()
   create(
-    @Body()
-    body: {
-      unitId: string;
-      tenantId: string;
-      startDate: string;
-      endDate: string;
-      monthlyRent: number;
-      securityDeposit?: number;
-    },
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @Body() body: CreateLeaseDto,
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.leasesService.create(body, this.resolveCompanyId(user));
+    const managerId = user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    return this.leasesService.create(body, this.resolveCompanyId(user), managerId);
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
   @Patch(':id')
   updateStatus(
     @Param('id') id: string,
-    @Body('status') status: LeaseStatus,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @Body() body: UpdateLeaseStatusDto,
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.leasesService.updateStatus(id, status, this.resolveCompanyId(user));
+    const managerId = user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    return this.leasesService.updateStatus(id, body.status, this.resolveCompanyId(user), managerId);
+  }
+
+  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION', 'TENANT')
+  @Get(':id')
+  findOne(
+    @Param('id') id: string,
+    @Query('companyId') companyId?: string,
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
+  ) {
+    const role = user?.role?.toUpperCase();
+    const tenantUserId = role === 'TENANT' ? user?.id : undefined;
+    const managerId = role === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    const ownerId = role === 'OWNER' ? user?.id : undefined;
+    return this.leasesService.findOne(
+      id,
+      this.resolveCompanyId(user, companyId),
+      tenantUserId,
+      managerId,
+      ownerId,
+    );
+  }
+
+  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION', 'TENANT')
+  @Get(':id/pdf')
+  async downloadPdf(
+    @Param('id') id: string,
+    @Query('preview') preview?: string,
+    @Query('companyId') companyId?: string,
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<StreamableFile> {
+    const role = user?.role?.toUpperCase();
+    const tenantUserId = role === 'TENANT' ? user?.id : undefined;
+    const managerId = role === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    const ownerId = role === 'OWNER' ? user?.id : undefined;
+    const result = await this.leasesService.getLeasePdf(
+      id,
+      this.resolveCompanyId(user, companyId),
+      tenantUserId,
+      managerId,
+      ownerId,
+    );
+
+    const disposition = preview === 'true' ? 'inline' : 'attachment';
+    res?.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `${disposition}; filename="${result.filename}"`,
+    });
+
+    if (result.filePath) {
+      return new StreamableFile(createReadStream(result.filePath));
+    }
+    return new StreamableFile(result.buffer!);
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
   @Delete(':id')
   remove(
     @Param('id') id: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.leasesService.remove(id, this.resolveCompanyId(user));
+    const managerId = user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    return this.leasesService.remove(id, this.resolveCompanyId(user), managerId);
   }
 }

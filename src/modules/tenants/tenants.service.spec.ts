@@ -32,6 +32,7 @@ describe('TenantsService (Company Isolation)', () => {
       expect.objectContaining({
         where: {
           OR: [
+            { companyId: 'comp-a' },
             { user: { companyId: 'comp-a' } },
             { leases: { some: { unit: { property: { companyId: 'comp-a' } } } } },
           ],

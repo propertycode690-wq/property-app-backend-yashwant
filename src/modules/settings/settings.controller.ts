@@ -5,6 +5,7 @@ import { CompanyScopeGuard } from '../../common/guards/company-scope.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { UpdateSettingsDto } from './dto/update-settings.dto';
 
 @UseGuards(JwtAuthGuard, CompanyScopeGuard, RolesGuard)
 @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
@@ -32,13 +33,7 @@ export class SettingsController {
 
   @Put()
   updateSettings(
-    @Body()
-    body: {
-      lateFeeType?: string;
-      lateFeeAmount?: number;
-      gracePeriodDays?: number;
-      mgmtFeePct?: number;
-    },
+    @Body() body: UpdateSettingsDto,
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { role?: string; companyId?: string | null },
   ) {

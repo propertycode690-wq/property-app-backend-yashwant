@@ -35,13 +35,25 @@ export class PropertiesController {
     return user?.companyId || undefined;
   }
 
+  private resolveManagerId(user?: { id?: string; role?: string }): string | undefined {
+    return user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user.id : undefined;
+  }
+
+  private resolveOwnerId(user?: { id?: string; role?: string }): string | undefined {
+    return user?.role?.toUpperCase() === 'OWNER' ? user.id : undefined;
+  }
+
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
   @Get()
   async findAll(
     @Query('companyId') companyId?: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.findAll(this.resolveCompanyId(user, companyId));
+    return this.propertiesService.findAll(
+      this.resolveCompanyId(user, companyId),
+      this.resolveManagerId(user),
+      this.resolveOwnerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
@@ -49,10 +61,14 @@ export class PropertiesController {
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Body() createPropertyDto: CreatePropertyDto,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
     const scopedCompanyId = this.resolveCompanyId(user, createPropertyDto.companyId);
-    return this.propertiesService.create(createPropertyDto, scopedCompanyId);
+    return this.propertiesService.create(
+      createPropertyDto,
+      scopedCompanyId,
+      this.resolveManagerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
@@ -60,27 +76,41 @@ export class PropertiesController {
   async updateUnit(
     @Param('unitId') unitId: string,
     @Body() updateUnitDto: Partial<CreateUnitDto>,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.updateUnit(unitId, updateUnitDto, this.resolveCompanyId(user));
+    return this.propertiesService.updateUnit(
+      unitId,
+      updateUnitDto,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
   @Delete('units/:unitId')
   async deleteUnit(
     @Param('unitId') unitId: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.deleteUnit(unitId, this.resolveCompanyId(user));
+    return this.propertiesService.deleteUnit(
+      unitId,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
   @Get(':id/units')
   async getUnits(
     @Param('id') id: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.getUnits(id, this.resolveCompanyId(user));
+    return this.propertiesService.getUnits(
+      id,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+      this.resolveOwnerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
@@ -89,18 +119,28 @@ export class PropertiesController {
   async createUnit(
     @Param('id') id: string,
     @Body() createUnitDto: CreateUnitDto,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.createUnit(id, createUnitDto, this.resolveCompanyId(user));
+    return this.propertiesService.createUnit(
+      id,
+      createUnitDto,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
   @Get(':id')
   async findOne(
     @Param('id') id: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.findOne(id, this.resolveCompanyId(user));
+    return this.propertiesService.findOne(
+      id,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+      this.resolveOwnerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
@@ -108,17 +148,26 @@ export class PropertiesController {
   async update(
     @Param('id') id: string,
     @Body() updateDto: Partial<CreatePropertyDto>,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.update(id, updateDto, this.resolveCompanyId(user));
+    return this.propertiesService.update(
+      id,
+      updateDto,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+    );
   }
 
   @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
   @Delete(':id')
   async delete(
     @Param('id') id: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.propertiesService.delete(id, this.resolveCompanyId(user));
+    return this.propertiesService.delete(
+      id,
+      this.resolveCompanyId(user),
+      this.resolveManagerId(user),
+    );
   }
 }
