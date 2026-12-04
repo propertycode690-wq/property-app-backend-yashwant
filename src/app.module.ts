@@ -48,22 +48,6 @@ import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
     BillingModule,
     ExpensesModule,
     CommunicationsModule,
-
-    // ── Future Phase Modules ──
-    // RolesModule,         // Phase 2
-    // CompaniesModule,     // Phase 3
-    // PropertiesModule,    // Phase 3
-    // UnitsModule,         // Phase 3
-    // OwnersModule,       // Phase 3
-    // TenantsModule,       // Phase 3
-    // LeasesModule,       // Phase 3
-    // InvoicesModule,      // Phase 4 (BLOCKED - financial rules pending)
-    // PaymentsModule,      // Phase 4 (BLOCKED - financial rules pending)
-    // LedgerModule,        // Phase 4 (BLOCKED - financial rules pending)
-    // MaintenanceModule,   // Phase 4
-    // DocumentsModule,     // Phase 3
-    // NotificationsModule, // Phase 3
-    // ReportsModule,       // Phase 5 (BLOCKED - financial rules pending)
   ],
   providers: [
     {

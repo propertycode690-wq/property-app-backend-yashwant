@@ -4,6 +4,14 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../../users/users.service';
 
+const ACTIVE_USER_ROLES = new Set<string>([
+  'SUPER_ADMIN',
+  'OWNER',
+  'PROPERTY_MANAGER',
+  'STAFF',
+  'TENANT',
+]);
+
 export interface JwtPayload {
   sub: string;
   email: string;
@@ -29,12 +37,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
-    const user = await this.usersService.findById(payload.sub);
+    const user =
+      typeof this.usersService.findAuthUserById === 'function'
+        ? await this.usersService.findAuthUserById(payload.sub)
+        : await this.usersService.findById(payload.sub);
     if (!user) {
       throw new UnauthorizedException('User account no longer exists');
     }
     if (!user.isVerified) {
       throw new UnauthorizedException('Account is suspended or inactive');
+    }
+    const normalizedRole = String(user.role || '').toUpperCase().replace(/\s+/g, '_');
+    if (!ACTIVE_USER_ROLES.has(normalizedRole)) {
+      throw new UnauthorizedException('User role is no longer supported; please contact a Super Admin');
     }
     return {
       id: user.id,
@@ -42,7 +57,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       fullName: user.fullName,
       role: user.role,
       companyId: user.companyId,
-      company: (user as any).company,
     };
   }
 }

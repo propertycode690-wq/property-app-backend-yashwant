@@ -8,7 +8,6 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 
 @UseGuards(JwtAuthGuard, CompanyScopeGuard, RolesGuard)
-@Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
 @Controller('settings')
 export class SettingsController {
   constructor(private readonly settingsService: SettingsService) {}
@@ -23,6 +22,7 @@ export class SettingsController {
     return user?.companyId || undefined;
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Get()
   getSettings(
     @Query('companyId') companyId?: string,
@@ -31,6 +31,7 @@ export class SettingsController {
     return this.settingsService.getForCompany(this.resolveCompanyId(user, companyId));
   }
 
+  @Roles('OWNER', 'PROPERTY_MANAGER')
   @Put()
   updateSettings(
     @Body() body: UpdateSettingsDto,

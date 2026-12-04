@@ -11,6 +11,7 @@ import {
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { UpdateProfileDto, ChangePasswordDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -43,15 +44,7 @@ export class AuthController {
   @Patch('me')
   async updateProfile(
     @CurrentUser() user: { id: string },
-    @Body()
-    body: {
-      fullName?: string;
-      phone?: string;
-      email?: string;
-      entityName?: string;
-      taxId?: string;
-      payoutBankAccount?: string;
-    },
+    @Body() body: UpdateProfileDto,
   ) {
     return this.authService.updateProfile(user.id, body);
   }
@@ -60,7 +53,7 @@ export class AuthController {
   @Post('change-password')
   async changePassword(
     @CurrentUser() user: { id: string },
-    @Body() body: { currentPassword: string; newPassword: string },
+    @Body() body: ChangePasswordDto,
   ) {
     return this.authService.changePassword(user.id, body.currentPassword, body.newPassword);
   }

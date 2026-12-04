@@ -6,8 +6,8 @@ export class UpdateSettingsDto {
   @MaxLength(160)
   companyName?: string;
   @IsOptional()
-  @IsIn(['PERCENTAGE', 'FIXED'])
-  lateFeeType?: 'PERCENTAGE' | 'FIXED';
+  @IsIn(['PERCENTAGE', 'FIXED', 'FLAT'])
+  lateFeeType?: 'PERCENTAGE' | 'FIXED' | 'FLAT';
 
   @IsOptional()
   @IsNumber()

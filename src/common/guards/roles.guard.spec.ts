@@ -38,12 +38,19 @@ describe('RolesGuard', () => {
   });
 
   it('rejects unauthorized role with 403 ForbiddenException', () => {
-    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(['ADMIN', 'PROPERTY_MANAGER']);
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(['OWNER', 'PROPERTY_MANAGER']);
     expect(() => guard.canActivate(mockContext({ role: 'TENANT' }))).toThrow(ForbiddenException);
   });
 
-  it('allows SUPER_ADMIN access to role-protected routes', () => {
+  it('denies SUPER_ADMIN access when SUPER_ADMIN is not explicitly in @Roles', () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(['PROPERTY_MANAGER']);
+    expect(() => guard.canActivate(mockContext({ role: 'SUPER_ADMIN' }))).toThrow(
+      ForbiddenException,
+    );
+  });
+
+  it('allows SUPER_ADMIN when explicitly permitted in @Roles', () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(['SUPER_ADMIN']);
     expect(guard.canActivate(mockContext({ role: 'SUPER_ADMIN' }))).toBe(true);
   });
 });

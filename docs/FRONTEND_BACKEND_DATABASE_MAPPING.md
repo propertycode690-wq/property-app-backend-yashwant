@@ -1,0 +1,91 @@
+# FRONTEND → API → CONTROLLER → SERVICE → PRISMA → DATABASE MAPPING (PHASE 1 — READ-ONLY)
+
+> **Status Legend:** `VERIFIED WORKING` | `PARTIALLY WORKING` | `NOT IMPLEMENTED` | `FAILED` | `NOT TESTED` | `REQUIRES APPROVAL`
+
+---
+
+## 1. End-to-End Integration Mapping Across All 12 Modules (113 Routes + Health)
+
+### 1.1 Authentication & Profile (`auth` -> `users`, `companies`, `company_settings`, `tenants`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `login.tsx:141` | Sign In | `POST /api/v1/auth/login` | `AuthController.login` -> `AuthService.login` | `User` (`users`) | `FAILED` — falls back to unauthenticated portal navigation on 404/network error (`L166-200`); Quick Login uses hardcoded `'123456'`. |
+| `signup.tsx:82` | Register | `POST /api/v1/auth/register` | `AuthController.register` -> `AuthService.register` | `Company`, `CompanySetting`, `User` | `FAILED` — allows `super_admin`/`staff` navigation on timeout (`L114-117`); `unitCode` unused; PM/TENANT without `companyName` get `companyId=null`; no `$transaction`. |
+| `forgot-password.tsx:24` | Reset Password | *(None)* | — | — | `NOT IMPLEMENTED` — fake Alert only. |
+| `profile.tsx:92`, `TenantPortal.tsx:617` | Load Profile | `GET /api/v1/auth/me` | `AuthController.getProfile` -> `UsersService.findById` | `User`, `Company`, `Tenant` | `PARTIALLY WORKING` — `StaffPortal.tsx` never calls it; `profile.tsx:41-42` renders `SUPER_ADMIN` & `STAFF` as `"Resident Profile"`. |
+| `profile.tsx:141` | Update Profile | `PATCH /api/v1/auth/me` | `AuthController.updateProfile` -> `UsersService.updateProfile` | `User` (`users`) | `PARTIALLY WORKING` — No DTO class (`ValidationPipe` bypassed); catch block shows fake success Alert (`L170-175`); extra PM/Tenant fields not sent; `StaffPortal`/`TenantPortal`/`OwnerPortal` save locally only. |
+| `profile.tsx:189` | Change Password | `POST /api/v1/auth/change-password` | `AuthController.changePassword` -> `AuthService.changePassword` | `User` (`users`) | `PARTIALLY WORKING` — No DTO class; `StaffPortal`/`TenantPortal`/`OwnerPortal` password modals never call this endpoint. |
+
+### 1.2 Users (`users` -> `users`, `companies`, `company_settings`, `tenants`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `CompanySettings.tsx:157`, `OwnerPortal.tsx:925`, `properties.tsx:115` | List Users / PMs | `GET /api/v1/users` (`?role=`) | `UsersController.listUsers` -> `UsersService.listForCompany` | `User` (`users`) | `PARTIALLY WORKING` — Fired on mount for `STAFF`/`TENANT` (403); `SUPER_ADMIN` scoped to own `companyId` by default (`users.controller.ts:29`); shared-company unassigned PMs invisible (`users.service.ts:177-183`). |
+| `CompanySettings.tsx:251` | Create User | `POST /api/v1/users` | `UsersController.createUser` -> `UsersService.createForCompany` | `Company`, `CompanySetting`, `User`, `Tenant` | `PARTIALLY WORKING` — No DTO class; no `$transaction`; PM-created `TENANT` has no lease (invisible under PM list). |
+| `CompanySettings.tsx:311` | Edit User | `PATCH /api/v1/users/:id` | `UsersController.updateUser` -> `UsersService.updateForCompany` | `User`, `Tenant` | `FAILED` (RBAC) — Edit modal exposes ALL roles (`L777-782`); No DTO class; `OWNER` can mutate `STAFF`/`TENANT`; `SUPER_ADMIN` can assign any role. |
+| *(Unused in UI)* | Update Status | `PATCH /api/v1/users/:id/status` | `UsersController.updateStatus` -> `UsersService.updateStatusForCompany` | `User` | `NOT IMPLEMENTED` (Frontend) — `maintenance.tsx:600-614` toggles staff status locally only. |
+| `CompanySettings.tsx:683` | Delete User | `DELETE /api/v1/users/:id` | `UsersController.deleteUser` -> `UsersService.deleteForCompany` | `User` | `PARTIALLY WORKING` — No confirm dialog in UI; `OWNER` can delete `STAFF`/`TENANT`; SetNull orphans properties. |
+
+### 1.3 Properties & Units (`properties` -> `properties`, `property_units`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `dashboard.tsx:396`, `properties.tsx:129`, `tenants.tsx:114`, `maintenance.tsx:395`, `OwnerPortal.tsx:740`, `LeasingModule.tsx`, `reports.tsx` | List Properties & Units | `GET /api/v1/properties` | `PropertiesController.findAll` -> `PropertiesService.findAll` | `Property`, `PropertyUnit`, `Company`, `User` | `FAILED` (Frontend Parsing) — Backend returns `units: number` + `unitsList: []`. Causes `dashboard.tsx:407` `TypeError` crash, `tenants.tsx:122` empty unit dropdown, `OwnerPortal.tsx:754,1011` `0 Units / $0 Rent`. Backend defaults `occupancyRate` to `100%` when `unitsCount === 0`. |
+| `property/[id].tsx:95` | Get Property | `GET /api/v1/properties/:id` | `PropertiesController.findOne` -> `PropertiesService.findOne` | `Property`, `PropertyUnit`, `Lease`, `Tenant`, `Company` | `PARTIALLY WORKING` — Leaks full `tenant` PII to `OWNER` & `SUPER_ADMIN`; frontend status check `'Occupied'` vs `'OCCUPIED'`. |
+| *(Unused in UI)* | Get Units | `GET /api/v1/properties/:id/units` | `PropertiesController.getUnits` -> `PropertiesService.getUnits` | `Property`, `PropertyUnit`, `Lease`, `Tenant` | `PARTIALLY WORKING` — Leaks `tenant: true` PII to `OWNER`/`SUPER_ADMIN`. |
+| `properties.tsx:372` | Create Property | `POST /api/v1/properties` | `PropertiesController.create` -> `PropertiesService.create` | `Property`, `User` | `FAILED` — `OwnerPortal.tsx:2368-2422` is local-only (never calls API); `properties.tsx` fire-and-forget; PM can pass forged `ownerId` (`properties.service.ts:143,164`). |
+| `properties.tsx:354` | Update Property | `PATCH /api/v1/properties/:id` | `PropertiesController.update` -> `PropertiesService.update` | `Property`, `User` | `PARTIALLY WORKING` — `Partial<CreatePropertyDto>` skips `ValidationPipe`; fire-and-forget in UI. |
+| `OwnerPortal.tsx:952` | Assign / Remove PM | `PATCH /api/v1/properties/:id/assign-manager` | `PropertiesController.assignManager` -> `PropertiesService.assignManager` | `Property`, `User` | `VERIFIED WORKING` in UI for isolated companies; SQL NULL trap & shared-company unassigned PM hijack risk on backend. |
+| `properties.tsx:442`, `OwnerPortal.tsx:2214` | Delete Property | `DELETE /api/v1/properties/:id` | `PropertiesController.delete` -> `PropertiesService.delete` | `Property` | `PARTIALLY WORKING` — UI ignores `!res.ok`; PM allowed to delete Owner's property on backend. |
+| `properties.tsx:686, 634, 751` | Unit CRUD | `POST /properties/:id/units`, `PATCH /properties/units/:unitId`, `DELETE /properties/units/:unitId` | `PropertiesController.*Unit` -> `PropertiesService.*Unit` | `PropertyUnit`, `Property` | `PARTIALLY WORKING` — UI fire-and-forget; unit `Status` toggle local-only; `PATCH` lacks DTO validation; no `$transaction` on `totalUnits` update; `floor`/`rentDueDay` dropped. |
+
+### 1.4 Tenants, Gate Passes & Packages (`tenants` -> `tenants`, `users`, `leases`, `visitor_passes`, `package_deliveries`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `tenants.tsx:146`, `reports.tsx`, `LeasingModule.tsx`, `TenantPortal.tsx:618` | List Tenants | `GET /api/v1/tenants` | `TenantsController.findAll` -> `TenantsService.findAll` | `Tenant`, `Lease`, `PropertyUnit`, `Property`, `User` | `PARTIALLY WORKING` — `TenantPortal.tsx:618` gets 403; PII exposed to `OWNER`/`SUPER_ADMIN`. |
+| *(Never called)* | Single Tenant Detail | `GET /api/v1/tenants/:id` | `TenantsController.findOne` -> `TenantsService.findOne` | `Tenant`, `Lease`, `User`, `RentPayment` | **`FAILED` (CRITICAL SECURITY)** — `tenants.service.ts:153` leaks **`user.passwordHash`** + cross-owner payments. |
+| *(Never called — TenantPortal needs it)* | Own Profile | `GET /api/v1/tenants/me` | `TenantsController.getMyProfile` -> `TenantsService.findMe` | `Tenant`, `Lease`, `PropertyUnit`, `Property` | `VERIFIED WORKING` on backend; `NOT IMPLEMENTED` on frontend. |
+| `tenants.tsx:410` | Create Tenant (+ Unit) | `POST /api/v1/tenants` | `TenantsController.create` -> `TenantsService.create` | `User`, `Tenant`, `Property`, `PropertyUnit`, `Lease` | `FAILED` — UI unit dropdown empty (`L122`); silently links existing `OWNER`/`PM`/`STAFF`/`SUPER_ADMIN` on matching email; no `$transaction`. |
+| `tenants.tsx:397, 510` | Update / Delete Tenant | `PATCH /api/v1/tenants/:id`, `DELETE /api/v1/tenants/:id` | `TenantsController.update/delete` -> `TenantsService.update/delete` | `Tenant`, `PropertyUnit` | `PARTIALLY WORKING` — Update returns `passwordHash` via `findOne`; Delete fire-and-forget in UI, no `$transaction`, doesn't update `occupiedUnits`. |
+| `tenants.tsx:199, 560` | Gate Passes (List/Create) | `GET/POST /api/v1/tenants/services/gate-passes` | `TenantsController.*GatePass` | `VisitorPass`, `Tenant` | `PARTIALLY WORKING` — `TenantPortal.tsx` visitor pass (`L1723`) is local-only; `PATCH`/`DELETE` unused in UI. |
+| *(Unused in UI)* | Packages | `GET/POST/PATCH/DELETE /api/v1/tenants/services/packages` | `TenantsController.*Package` | `PackageDelivery`, `Tenant` | `FAILED` (RBAC) — `GET` blocks `STAFF`; `POST`/`PATCH` have **zero property/owner scoping** for `STAFF`. |
+
+### 1.5 Leases & Leasing Pipeline (`leases` -> `leases`, `leads`, `lease_applications`, `tenant_screenings`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `tenants.tsx:161, 617`, `rent.tsx:255`, `LeasingModule.tsx`, `TenantPortal.tsx:612` | Leases CRUD & PDF | `GET/POST/PATCH/DELETE /api/v1/leases`, `GET /leases/:id/pdf` | `LeasesController` -> `LeasesService` | `Lease`, `PropertyUnit`, `Property`, `Tenant`, `RentInvoice`, `StoredDocument` | `PARTIALLY WORKING` — `TenantPortal.tsx:612` discards response; `POST /leases` allows attaching Owner B's tenant (`leases.service.ts:119-129`); `occupiedUnits` out of sync. |
+| `LeasingModule.tsx` | Leads CRUD | `GET/POST/PATCH/DELETE /api/v1/leasing/leads` | `LeasingController` -> `LeasingService` | `Lead`, `Property` | `PARTIALLY WORKING` — Unassigned leads (`propertyId=null`) invisible to PM; Tour/Convert buttons fake. |
+| `LeasingModule.tsx` | Applications | `GET/POST/PATCH/DELETE /leasing/applications`, `POST .../approve|reject` | `LeasingController` -> `LeasingService` | `LeaseApplication`, `Property`, `PropertyUnit`, `TenantScreening` | `PARTIALLY WORKING` — Approve/Reject buttons not wired in UI; `OWNER` receives embedded `screenings` PII; passing `unitId` without `propertyId` leaves `propertyId=null`. |
+| `LeasingModule.tsx` | Screenings | `GET/POST/PATCH/DELETE /api/v1/leasing/screenings` | `LeasingController` -> `LeasingService` | `TenantScreening`, `LeaseApplication`, `Tenant` | `PARTIALLY WORKING` — Screenings without `applicationId`/`tenantId` vanish from PM list. |
+
+### 1.6 Billing, Invoices, Payments & Audit Ledger (`billing` -> `rent_invoices`, `rent_payments`, `expenses`, `work_orders`, `leases`, `company_settings`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `rent.tsx:212`, `TenantInvoicesModule.tsx`, `TenantPortal.tsx:613` | Invoices List/Create | `GET/POST /api/v1/invoices`, `GET/PATCH/DELETE /invoices/:id`, `GET .../late-fee-preview` | `BillingController` -> `BillingService` | `RentInvoice`, `Lease`, `Tenant`, `CompanySetting` | `PARTIALLY WORKING` — Zero DTO classes; `TenantPortal` read-only; `rent.tsx` skips backend if lease ref missing; `FIXED` vs `FLAT` late-fee calc bug (`financial-calculator.ts:54`). |
+| `rent.tsx:191, 684`, `CollectionPaymentsModule.tsx`, `TenantPortal.tsx:614`, `reports.tsx` | Payments List/Quote/Record | `GET/POST /api/v1/payments`, `POST /payments/quote`, `GET /payments/:id` | `BillingController` -> `BillingService` | `RentPayment`, `Tenant`, `RentInvoice` | `PARTIALLY WORKING` — No DTO validation; multi-owner tenant payment attribution bug (`billing.service.ts:292-305`); `TenantPortal` & `OwnerPortal` Pay/Record modals local-only; `CollectionPaymentsModule` edit is local-only. |
+| `OwnerPortal.tsx:739` | Owner Financial Summary | `GET /api/v1/billing/owner-summary` | `BillingController.getOwnerSummary` -> `BillingService.getOwnerFinancialSummary` | `RentPayment`, `WorkOrder`, `CompanySetting` | `FAILED` (Isolation + Math) — Never passes `managerId` (`billing.controller.ts:118-122`); ignores `Expense` table! |
+| `dashboard.tsx:397` | SuperAdmin Summary | `GET /api/v1/billing/superadmin-summary` | `BillingController.getSuperAdminSummary` -> `BillingService.getSuperAdminSummary` | `Company`, `User`, `Property`, `PropertyUnit`, `Tenant`, `WorkOrder`, `RentInvoice`, `Lease`, `RentPayment` | `VERIFIED WORKING` on backend; `FAILED` in UI due to `dashboard.tsx:407` crash; called by PM (403). |
+| `rent.tsx:270`, `OwnerPortal.tsx:741`, `RentLedgerModule.tsx:57` | Audit Ledger | `GET /api/v1/billing/audit-ledger` | `BillingController.getAuditLedger` -> `BillingService.getAuditLedger` | `RentInvoice`, `RentPayment` | `FAILED` in `RentLedgerModule.tsx:61-76 vs 148-150` (crashes on field name mismatch!). |
+| `dashboard.tsx:479-480` | Monthly Rent & Expenses | `GET /billing/monthly-rent`, `GET /billing/monthly-expenses` | `BillingController` -> `BillingService` | `Lease`, `RentPayment`, `Expense`, `WorkOrder` | `VERIFIED WORKING` on backend; `dashboard.tsx` overwrites/hides with hardcoded metrics & fails on crash. |
+| *(Unused in UI)* | Dashboard Stats | `GET /api/v1/billing/dashboard` | `BillingController.getDashboardStats` | `RentInvoice`, `RentPayment` | Backend works; unused in Expo. |
+
+### 1.7 Expenses (`expenses` -> `expenses`, `properties`, `property_units`, `work_orders`)
+- **All 6 endpoints (`GET/POST/PATCH/DELETE /expenses`, `POST /expenses/:id/payments`)**: `NOT IMPLEMENTED` in Expo UI (zero frontend screens call `/api/v1/expenses`). Backend `POST /expenses` allows cross-owner `workOrderId` (`expenses.service.ts:116-122`); `recordPayment` lacks `$transaction` and uses floats.
+
+### 1.8 Maintenance, Work Orders, Staff & Inspections (`maintenance` -> `maintenance_requests`, `work_orders`, `property_staff`, `property_inspections`, `users`)
+| Frontend Screen & Line | Action | API Endpoint | Backend Controller & Service | Prisma Models / Tables | Status & Issues |
+|---|---|---|---|---|---|
+| `maintenance.tsx:392`, `reports.tsx:204` (`404!`), `StaffPortal.tsx:479` (`404!`), `TenantPortal.tsx:615` (`404!`) | Maintenance Requests | `GET /api/v1/maintenance`, `POST /maintenance`, `PATCH/DELETE /maintenance/:id` | `MaintenanceController` -> `MaintenanceService` | `MaintenanceRequest`, `Property`, `Tenant`, `WorkOrder` | `FAILED` — 3 frontend callers hit nonexistent `/api/v1/maintenance/requests` (**404**); `POST /maintenance` (`:79-100`) lacks PM `managerId` and TENANT lease check (ID tampering!). |
+| `maintenance.tsx:393, 827, 866` | Work Orders | `GET /maintenance/work-orders`, `POST /maintenance/:id/work-orders`, `PATCH/DELETE /maintenance/work-orders/:workOrderId` | `MaintenanceController` -> `MaintenanceService` | `WorkOrder`, `MaintenanceRequest`, `PropertyStaff`, `User` | `FAILED` — `StaffPortal` & `TenantPortal` never write work orders; `maintenance.tsx` `Create Work Order` modal missing and `assignedUserId` check skipped if `companyId` absent (`:367`); Railway DB missing `property_staff` (`ERR:P2021`). |
+| `maintenance.tsx:394, 635, 711` | Staff & Property Assignment | `GET/POST /maintenance/staff`, `POST/DELETE /maintenance/staff/assign`, `GET /maintenance/assigned-properties` | `MaintenanceController` -> `MaintenanceService` | `User`, `PropertyStaff`, `Property` | `FAILED` — UI `'Available'` vs `'Active'` hides all real staff; backend `assignStaffToProperty` skips cross-owner check for PM; Railway DB missing `property_staff` (`ERR:P2021`). |
+| *(Never called cleanly)* | Inspections & Overview | `GET /maintenance/overview`, `GET/POST/PATCH/DELETE /maintenance/inspections` | `MaintenanceController` -> `MaintenanceService` | `PropertyInspection`, `MaintenanceRequest`, `WorkOrder`, `User` | `NOT IMPLEMENTED` in UI (`Schedule Inspection` modal missing in `maintenance.tsx:954`); `createInspection` doesn't validate `inspectorId` is `STAFF` in property. |
+
+### 1.9 Documents (`documents` -> `stored_documents`, `properties`, `tenants`, `leases`)
+- `documents.tsx:41, 136, 174` calls `GET /documents`, `POST /documents`, `GET /documents/:id/download`. `FAILED`: Never calls multipart `POST /documents/upload`, so `/download` always 404s. `tenants.tsx:2209` & `TenantPortal.tsx:1389` & `OwnerPortal.tsx:6034` Docs are 100% mock. Backend `TENANT` sees/downloads Policy/Notice docs across owners (`documents.service.ts:67, 261`) and can link uploads to Owner B's `propertyId` (`:120-126`).
+
+### 1.10 Communications (`communications` -> `chat_conversations`, `chat_messages`, `broadcast_records`, `users`)
+- `communications.tsx:226, 283, 320, 350` calls `GET /communications`, `PATCH .../read`, `POST .../messages`, `POST .../broadcasts`. `PARTIALLY WORKING`: Broadcast/History tabs unreachable (`L205`), `POST /conversations` unused, `TenantPortal` & `OwnerPortal` Messages are local-only mocks. Backend leaks cross-owner PMs to TENANT/STAFF (`:366`) and broadcasts company-wide (`:449-452`).
+
+### 1.11 Notifications (`notifications` -> `notifications`)
+- `BrandHeader.tsx:32`, `notifications.tsx:42, 129`, `OwnerPortal.tsx:742, 1580`, `StaffPortal.tsx:606, 2723`, `TenantPortal.tsx:616`: `PARTIALLY WORKING` — `BrandHeader` & `TenantPortal` misparse `{ items, unreadCount }` as array; single `PATCH /notifications/:id/read` unused; **zero backend code ever creates a `Notification` row**.
+
+### 1.12 Settings (`settings` -> `companies`, `company_settings`)
+- `CompanySettings.tsx:156, 198, 222` calls `GET/PUT /api/v1/settings`: `FAILED` — `CompanySettings` sends `lateFeeType: 'FLAT'` while DTO only accepts `'PERCENTAGE' | 'FIXED'` (400), while `financial-calculator.ts:54` expects `'FLAT'`; UI fires 403 `GET /settings` for `SUPER_ADMIN` (no `?companyId`), `STAFF`, and `TENANT`.

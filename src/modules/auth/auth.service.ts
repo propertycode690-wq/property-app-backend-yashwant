@@ -15,9 +15,15 @@ import { RegisterDto } from './dto/register.dto';
 import { UserRole } from '@prisma/client';
 
 const ALLOWED_PUBLIC_REGISTRATION_ROLES = new Set<UserRole>([
-  UserRole.PROPERTY_MANAGER,
-  UserRole.OWNER,
   UserRole.TENANT,
+]);
+
+const ACTIVE_USER_ROLES = new Set<string>([
+  'SUPER_ADMIN',
+  'OWNER',
+  'PROPERTY_MANAGER',
+  'STAFF',
+  'TENANT',
 ]);
 
 @Injectable()
@@ -40,6 +46,10 @@ export class AuthService {
     if (isMatch) {
       if (!user.isVerified) {
         throw new UnauthorizedException('Account is suspended or inactive');
+      }
+      const normalizedRole = String(user.role || '').toUpperCase().replace(/\s+/g, '_');
+      if (!ACTIVE_USER_ROLES.has(normalizedRole)) {
+        throw new UnauthorizedException('User role is no longer supported; please contact a Super Admin');
       }
       const { passwordHash: _passwordHash, ...result } = user;
       return result;
@@ -81,10 +91,10 @@ export class AuthService {
   }
 
   async register(registerDto: RegisterDto) {
-    const requestedRole = registerDto.role ?? UserRole.PROPERTY_MANAGER;
+    const requestedRole = registerDto.role ?? UserRole.TENANT;
     if (!ALLOWED_PUBLIC_REGISTRATION_ROLES.has(requestedRole)) {
       throw new ForbiddenException(
-        'Self-registration is not permitted for privileged or internal roles.',
+        'Public self-registration is limited to Tenant accounts. Owner, Property Manager, and Staff accounts must be provisioned by an authorized administrator.',
       );
     }
 
@@ -96,33 +106,13 @@ export class AuthService {
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(registerDto.password, saltRounds);
 
-    let companyId: string | undefined;
-
-    // If companyName is provided, create or link company
-    if (registerDto.companyName) {
-      const company = await this.prisma.company.create({
-        data: {
-          name: registerDto.companyName,
-          settings: {
-            create: {
-              lateFeeType: 'PERCENTAGE',
-              lateFeeAmount: 5.0,
-              gracePeriodDays: 5,
-              mgmtFeePct: 8.0,
-            },
-          },
-        },
-      });
-      companyId = company.id;
-    }
-
     const user = await this.usersService.create({
       email: registerDto.email,
       passwordHash,
       fullName: registerDto.fullName,
       phone: registerDto.phone,
-      role: requestedRole,
-      companyId,
+      role: UserRole.TENANT,
+      companyId: undefined,
     });
 
     const payload = {

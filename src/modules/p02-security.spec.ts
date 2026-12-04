@@ -110,14 +110,14 @@ describe('P0.2 Security Remediation Suite', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('blocks ADMIN from modifying or deleting SUPER_ADMIN', async () => {
+    it('blocks OWNER from modifying or deleting SUPER_ADMIN', async () => {
       prismaMock.user.findFirst.mockResolvedValue({
         id: 'sa-1',
         companyId: 'comp-1',
         role: UserRole.SUPER_ADMIN,
       });
       await expect(
-        usersService.deleteForCompany('comp-1', 'sa-1', 'admin-1', 'ADMIN'),
+        usersService.deleteForCompany('comp-1', 'sa-1', 'owner-1', 'OWNER'),
       ).rejects.toThrow(ForbiddenException);
     });
 
@@ -210,7 +210,7 @@ describe('P0.2 Security Remediation Suite', () => {
       await expect(billingService.getSuperAdminSummary('PROPERTY_MANAGER')).rejects.toThrow(
         ForbiddenException,
       );
-      await expect(billingService.getSuperAdminSummary('ADMIN')).rejects.toThrow(
+      await expect(billingService.getSuperAdminSummary('OWNER')).rejects.toThrow(
         ForbiddenException,
       );
     });
@@ -311,8 +311,8 @@ describe('P0.2 Security Remediation Suite', () => {
     const usersServiceMock: any = {
       listForCompany: jest.fn().mockResolvedValue([]),
       createForCompany: jest.fn().mockImplementation((_cid, dto, actorRole) => {
-        if (dto.role === 'ADMIN' && actorRole !== 'SUPER_ADMIN' && actorRole !== 'ADMIN') {
-          throw new ForbiddenException('Only ADMIN or SUPER_ADMIN can manage ADMIN accounts');
+        if (dto.role === 'ADMIN' || (dto.role === 'OWNER' && actorRole !== 'SUPER_ADMIN')) {
+          throw new ForbiddenException('Role management not permitted');
         }
         return { id: 'u-new', ...dto };
       }),

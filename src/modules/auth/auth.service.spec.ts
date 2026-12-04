@@ -37,8 +37,14 @@ describe('AuthService (Registration Security)', () => {
     );
   });
 
-  it('rejects public registration for privileged roles (SUPER_ADMIN, ADMIN, STAFF, COLLECTION)', async () => {
-    for (const role of [UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STAFF, UserRole.COLLECTION]) {
+  it('rejects public registration for privileged or internal roles (SUPER_ADMIN, OWNER, PROPERTY_MANAGER, STAFF, ADMIN)', async () => {
+    for (const role of [
+      UserRole.SUPER_ADMIN,
+      UserRole.OWNER,
+      UserRole.PROPERTY_MANAGER,
+      UserRole.STAFF,
+      'ADMIN' as any,
+    ]) {
       await expect(
         authService.register({
           email: 'attacker@example.com',
@@ -49,28 +55,31 @@ describe('AuthService (Registration Security)', () => {
       ).rejects.toThrow(ForbiddenException);
     }
     expect(usersServiceMock.create).not.toHaveBeenCalled();
+    expect(prismaMock.company.create).not.toHaveBeenCalled();
   });
 
-  it('assigns PROPERTY_MANAGER by default when role is omitted', async () => {
+  it('assigns TENANT by default when role is omitted without creating a company', async () => {
     const res = await authService.register({
-      email: 'pm@example.com',
+      email: 'resident@example.com',
       password: 'password123',
-      fullName: 'PM User',
+      fullName: 'Resident User',
     });
 
     expect(usersServiceMock.create).toHaveBeenCalledWith(
-      expect.objectContaining({ role: UserRole.PROPERTY_MANAGER }),
+      expect.objectContaining({ role: UserRole.TENANT, companyId: undefined }),
     );
-    expect(res.user.role).toBe(UserRole.PROPERTY_MANAGER);
+    expect(prismaMock.company.create).not.toHaveBeenCalled();
+    expect(res.user.role).toBe(UserRole.TENANT);
   });
 
-  it('allows legitimate OWNER and TENANT self-registration', async () => {
-    const ownerRes = await authService.register({
-      email: 'owner@example.com',
+  it('allows legitimate TENANT self-registration only', async () => {
+    const tenantRes = await authService.register({
+      email: 'tenant@example.com',
       password: 'password123',
-      fullName: 'Owner User',
-      role: UserRole.OWNER,
+      fullName: 'Tenant User',
+      role: UserRole.TENANT,
     });
-    expect(ownerRes.user.role).toBe(UserRole.OWNER);
+    expect(tenantRes.user.role).toBe(UserRole.TENANT);
+    expect(prismaMock.company.create).not.toHaveBeenCalled();
   });
 });

@@ -89,7 +89,7 @@ describe('P0.3.2 Security Remediation — Property Owner Clearing & TenantsServi
       expect(prisma.property.update).not.toHaveBeenCalled();
     });
 
-    it('preserves legitimate ADMIN / SUPER_ADMIN ownerId update and clear behavior', async () => {
+    it('preserves legitimate SUPER_ADMIN ownerId update and clear behavior', async () => {
       const prisma = createMockPrisma();
       prisma.property.findFirst.mockResolvedValue(existingProperty);
       prisma.user.findFirst.mockResolvedValue({ id: 'owner-b' });

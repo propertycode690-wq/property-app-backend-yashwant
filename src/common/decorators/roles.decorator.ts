@@ -3,18 +3,16 @@ import { SetMetadata } from '@nestjs/common';
 /**
  * Roles decorator — PLACEHOLDER for Phase 2.
  *
- * Usage: @Roles('PROPERTY_MANAGER', 'COMPANY_ADMIN')
+ * Usage: @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
  *
  * Sets metadata consumed by RolesGuard to restrict endpoint access.
  *
- * Valid roles (from architecture blueprint):
+ * Active roles:
  * - SUPER_ADMIN
- * - COMPANY_ADMIN
- * - PROPERTY_MANAGER
  * - OWNER
- * - TENANT
+ * - PROPERTY_MANAGER
  * - STAFF
- * - COLLECTION_MANAGER
+ * - TENANT
  */
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: string[]): ReturnType<typeof SetMetadata> =>

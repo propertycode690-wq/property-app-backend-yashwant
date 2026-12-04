@@ -36,7 +36,7 @@ export class ExpensesController {
     return user?.companyId || undefined;
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get()
   findAll(
     @Query('companyId') companyId?: string,
@@ -72,7 +72,7 @@ export class ExpensesController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get(':id')
   findOne(
     @Param('id') id: string,
@@ -84,7 +84,7 @@ export class ExpensesController {
     return this.expensesService.findOne(id, this.resolveCompanyId(user), managerId, ownerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
+  @Roles('PROPERTY_MANAGER')
   @Post()
   create(
     @Body() dto: CreateExpenseDto,
@@ -94,7 +94,7 @@ export class ExpensesController {
     return this.expensesService.create(dto, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
+  @Roles('PROPERTY_MANAGER')
   @Patch(':id')
   update(
     @Param('id') id: string,
@@ -105,7 +105,7 @@ export class ExpensesController {
     return this.expensesService.update(id, dto, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
+  @Roles('PROPERTY_MANAGER')
   @Post(':id/payments')
   recordPayment(
     @Param('id') id: string,
@@ -116,7 +116,7 @@ export class ExpensesController {
     return this.expensesService.recordPayment(id, dto, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
+  @Roles('PROPERTY_MANAGER')
   @Delete(':id')
   remove(
     @Param('id') id: string,

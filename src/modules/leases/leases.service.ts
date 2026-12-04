@@ -1,14 +1,18 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { LeaseStatus, Prisma, UnitStatus } from '@prisma/client';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { PrismaService } from '../../database/prisma.service';
 import { DOCUMENTS_UPLOAD_DIR } from '../documents/documents.service';
 import { buildLeasePdfBuffer } from '../documents/pdf-builder.util';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class LeasesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   async findAll(companyId?: string, tenantUserId?: string, managerId?: string, ownerId?: string) {
     const where: Prisma.LeaseWhereInput = {};
@@ -94,7 +98,9 @@ export class LeasesService {
     companyId?: string,
     managerId?: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    let recipientUserId: string | null = null;
+    let unitNumberLabel = '';
+    const createdLease = await this.prisma.$transaction(async (tx) => {
       const unit = await tx.propertyUnit.findFirst({
         where:
           companyId || managerId
@@ -108,6 +114,7 @@ export class LeasesService {
             : { id: dto.unitId },
       });
       if (!unit) throw new NotFoundException('Property unit not found');
+      unitNumberLabel = unit.unitNumber || '';
 
       const activeLease = await tx.lease.findFirst({
         where: { unitId: dto.unitId, status: LeaseStatus.ACTIVE },
@@ -121,13 +128,25 @@ export class LeasesService {
           ? {
               id: dto.tenantId,
               OR: [
+                { companyId },
                 { user: { companyId } },
                 { leases: { some: { unit: { property: { companyId } } } } },
               ],
+              ...(managerId
+                ? {
+                    leases: {
+                      none: {
+                        status: LeaseStatus.ACTIVE,
+                        unit: { property: { managerId: { not: managerId } } },
+                      },
+                    },
+                  }
+                : {}),
             }
           : { id: dto.tenantId },
       });
       if (!tenant) throw new NotFoundException('Tenant not found');
+      recipientUserId = tenant.userId || null;
 
       const lease = await tx.lease.create({
         data: {
@@ -148,6 +167,22 @@ export class LeasesService {
 
       return lease;
     }, { maxWait: 15000, timeout: 30000 });
+
+    if (recipientUserId && this.notificationsService) {
+      try {
+        await this.notificationsService.createNotification({
+          userId: recipientUserId,
+          type: 'LEASE_CREATED',
+          title: 'Lease Activated',
+          message: `Your lease${unitNumberLabel ? ` for Unit ${unitNumberLabel}` : ''} has been activated.`,
+          actionRoute: '/leasing',
+        });
+      } catch {
+        // Non-fatal notification delivery failure
+      }
+    }
+
+    return createdLease;
   }
 
   async updateStatus(id: string, status: LeaseStatus, companyId?: string, managerId?: string) {

@@ -50,17 +50,23 @@ export class SettingsService {
       });
     }
 
+    const normalizedFeeType = dto.lateFeeType
+      ? dto.lateFeeType.toUpperCase() === 'FLAT'
+        ? 'FIXED'
+        : dto.lateFeeType.toUpperCase()
+      : undefined;
+
     const updated = await this.prisma.companySetting.upsert({
       where: { companyId },
       create: {
         companyId,
-        lateFeeType: dto.lateFeeType || 'PERCENTAGE',
+        lateFeeType: normalizedFeeType || 'PERCENTAGE',
         lateFeeAmount: dto.lateFeeAmount ?? 5.0,
         gracePeriodDays: dto.gracePeriodDays ?? 5,
         mgmtFeePct: dto.mgmtFeePct ?? 8.0,
       },
       update: {
-        ...(dto.lateFeeType !== undefined ? { lateFeeType: dto.lateFeeType } : {}),
+        ...(normalizedFeeType !== undefined ? { lateFeeType: normalizedFeeType } : {}),
         ...(dto.lateFeeAmount !== undefined ? { lateFeeAmount: dto.lateFeeAmount } : {}),
         ...(dto.gracePeriodDays !== undefined ? { gracePeriodDays: dto.gracePeriodDays } : {}),
         ...(dto.mgmtFeePct !== undefined ? { mgmtFeePct: dto.mgmtFeePct } : {}),

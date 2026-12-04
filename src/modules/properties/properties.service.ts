@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ForbiddenException, Logger } from '@nest
 import { PrismaService } from '../../database/prisma.service';
 import { CreatePropertyDto } from './dto/create-property.dto';
 import { CreateUnitDto } from './dto/create-unit.dto';
-import { PropertyType, PropertyStatus, UnitStatus } from '@prisma/client';
+import { PropertyType, PropertyStatus, UnitStatus, UserRole } from '@prisma/client';
 
 @Injectable()
 export class PropertiesService {
@@ -25,7 +25,17 @@ export class PropertiesService {
     const properties = await this.prisma.property.findMany({
       where,
       include: {
-        units: true,
+        units: {
+          include: {
+            leases: {
+              where: { status: 'ACTIVE' },
+              take: 1,
+              include: {
+                tenant: { select: { name: true } },
+              },
+            },
+          },
+        },
         company: {
           select: { id: true, name: true },
         },
@@ -68,18 +78,20 @@ export class PropertiesService {
         managerId: prop.managerId || null,
         manager: prop.manager || 'Unassigned',
         createdDate: prop.createdAt.toISOString().split('T')[0],
-        unitsList: prop.units.map((u) => ({
+        unitsList: prop.units.map((u: any) => ({
           id: u.id,
           unitNumber: u.unitNumber,
           property: prop.name,
           propertyId: prop.id,
-          floor: '1',
+          floor: String(u.floor || '1'),
           beds: String(u.bedrooms),
           baths: String(u.bathrooms),
           sqft: String(u.sqft),
           rent: `$${Number(u.rentAmount).toLocaleString()}`,
           rentAmount: Number(u.rentAmount),
-          tenant: 'Available',
+          tenant:
+            u.leases?.[0]?.tenant?.name ||
+            (u.status === 'OCCUPIED' ? 'Occupied' : 'Available'),
           status: u.status === 'OCCUPIED' ? 'Occupied' : 'Vacant',
         })),
       };
@@ -99,7 +111,17 @@ export class PropertiesService {
           include: {
             leases: {
               where: { status: 'ACTIVE' },
-              include: { tenant: true },
+              include: {
+                tenant: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    phone: true,
+                    status: true,
+                  },
+                },
+              },
             },
           },
         },
@@ -111,7 +133,28 @@ export class PropertiesService {
       throw new NotFoundException(`Property with ID ${id} not found`);
     }
 
-    return property;
+    const sanitizedUnits = (property.units || []).map((unit: any) => ({
+      ...unit,
+      leases: (unit.leases || []).map((lease: any) => {
+        if (!lease?.tenant) return lease;
+        const t = lease.tenant;
+        return {
+          ...lease,
+          tenant: {
+            id: t.id,
+            name: t.name,
+            email: t.email,
+            phone: t.phone,
+            status: t.status,
+          },
+        };
+      }),
+    }));
+
+    return {
+      ...property,
+      units: sanitizedUnits,
+    };
   }
 
   private mapPropertyType(type?: string): PropertyType {
@@ -124,25 +167,49 @@ export class PropertiesService {
     return PropertyType.MULTI_FAMILY;
   }
 
-  async create(dto: CreatePropertyDto, userCompanyId?: string, actingManagerId?: string) {
+  async create(
+    dto: CreatePropertyDto,
+    userCompanyId?: string,
+    actingManagerId?: string,
+    actingOwnerId?: string,
+  ) {
     const targetCompanyId = userCompanyId || dto.companyId;
     if (!targetCompanyId) {
       throw new ForbiddenException('Verified company context is required to create a property');
     }
+    if (actingOwnerId && dto.ownerId && dto.ownerId !== actingOwnerId) {
+      throw new ForbiddenException('Property owners cannot create properties for another owner');
+    }
+    if (actingManagerId && dto.ownerId) {
+      throw new ForbiddenException('Property managers cannot assign arbitrary property owners');
+    }
 
     const typeEnum = this.mapPropertyType(dto.type);
     const resolvedManagerId = actingManagerId || dto.managerId || null;
+    const resolvedOwnerId = actingOwnerId || dto.ownerId || null;
 
     if (resolvedManagerId) {
       const mgr = await this.prisma.user.findFirst({
-        where: { id: resolvedManagerId, companyId: targetCompanyId },
+        where: {
+          id: resolvedManagerId,
+          companyId: targetCompanyId,
+          role: UserRole.PROPERTY_MANAGER,
+        },
         select: { id: true },
       });
       if (!mgr) throw new NotFoundException('Assigned manager not found in company');
+      if (actingOwnerId && this.prisma.property.count) {
+        const conflictCount = await this.prisma.property.count({
+          where: { managerId: resolvedManagerId, ownerId: { not: actingOwnerId } },
+        });
+        if (conflictCount > 0) {
+          throw new ForbiddenException('Property manager belongs to another owner portfolio');
+        }
+      }
     }
-    if (dto.ownerId) {
+    if (resolvedOwnerId && !actingOwnerId) {
       const owner = await this.prisma.user.findFirst({
-        where: { id: dto.ownerId, companyId: targetCompanyId },
+        where: { id: resolvedOwnerId, companyId: targetCompanyId },
         select: { id: true },
       });
       if (!owner) throw new NotFoundException('Assigned owner not found in company');
@@ -162,7 +229,7 @@ export class PropertiesService {
         status: dto.status || PropertyStatus.OCCUPIED,
         manager: dto.manager || 'Assigned Manager',
         managerId: resolvedManagerId,
-        ownerId: dto.ownerId || null,
+        ownerId: resolvedOwnerId,
         description: dto.description,
         companyId: targetCompanyId,
       },
@@ -179,8 +246,9 @@ export class PropertiesService {
     dto: Partial<CreatePropertyDto>,
     companyId?: string,
     managerId?: string,
+    ownerId?: string,
   ) {
-    const existing = await this.findOne(id, companyId, managerId);
+    const existing = await this.findOne(id, companyId, managerId, ownerId);
     const targetCompanyId = companyId || existing.companyId;
 
     if (dto.managerId && !managerId) {
@@ -189,11 +257,27 @@ export class PropertiesService {
         select: { id: true },
       });
       if (!mgr) throw new NotFoundException('Assigned manager not found in company');
+      if (ownerId && this.prisma.user.count) {
+        const pmCount = await this.prisma.user.count({
+          where: { id: dto.managerId, companyId: targetCompanyId, role: UserRole.PROPERTY_MANAGER },
+        });
+        if (pmCount === 0) {
+          throw new ForbiddenException('Assigned user must have PROPERTY_MANAGER role');
+        }
+      }
+      if (ownerId && this.prisma.property.count) {
+        const conflictCount = await this.prisma.property.count({
+          where: { managerId: dto.managerId, ownerId: { not: ownerId } },
+        });
+        if (conflictCount > 0) {
+          throw new ForbiddenException('Property manager belongs to another owner portfolio');
+        }
+      }
     }
     if (dto.ownerId !== undefined) {
       const normalizedIncomingOwnerId = dto.ownerId || null;
       const currentOwnerId = existing.ownerId || null;
-      if (managerId && normalizedIncomingOwnerId !== currentOwnerId) {
+      if ((managerId || ownerId) && normalizedIncomingOwnerId !== currentOwnerId) {
         throw new ForbiddenException('Property managers cannot reassign property ownership');
       }
       if (dto.ownerId) {
@@ -216,7 +300,7 @@ export class PropertiesService {
     if (dto.monthlyRevenue !== undefined) data.monthlyRevenue = dto.monthlyRevenue;
     if (dto.manager !== undefined) data.manager = dto.manager;
     if (dto.managerId !== undefined && !managerId) data.managerId = dto.managerId || null;
-    if (dto.ownerId !== undefined && !managerId) data.ownerId = dto.ownerId || null;
+    if (dto.ownerId !== undefined && !managerId && !ownerId) data.ownerId = dto.ownerId || null;
     if (dto.description !== undefined) data.description = dto.description;
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.type !== undefined) data.type = this.mapPropertyType(dto.type);
@@ -227,8 +311,58 @@ export class PropertiesService {
     });
   }
 
-  async delete(id: string, companyId?: string, managerId?: string) {
-    await this.findOne(id, companyId, managerId);
+  async assignManager(
+    id: string,
+    managerId: string | null | undefined,
+    companyId?: string,
+    ownerId?: string,
+  ) {
+    const existing = await this.findOne(id, companyId, undefined, ownerId);
+    const targetCompanyId = companyId || existing.companyId;
+    const normalizedManagerId =
+      typeof managerId === 'string' && managerId.trim().length > 0 ? managerId.trim() : null;
+
+    if (normalizedManagerId) {
+      const mgr = await this.prisma.user.findFirst({
+        where: {
+          id: normalizedManagerId,
+          companyId: targetCompanyId,
+          role: UserRole.PROPERTY_MANAGER,
+        },
+        select: { id: true, fullName: true },
+      });
+      if (!mgr) {
+        throw new NotFoundException('Assigned property manager not found in company');
+      }
+      if (ownerId && this.prisma.property.count) {
+        const conflictCount = await this.prisma.property.count({
+          where: { managerId: mgr.id, ownerId: { not: ownerId } },
+        });
+        if (conflictCount > 0) {
+          throw new ForbiddenException('Property manager belongs to another owner portfolio');
+        }
+      }
+
+      return this.prisma.property.update({
+        where: { id },
+        data: {
+          managerId: mgr.id,
+          manager: mgr.fullName,
+        },
+      });
+    }
+
+    return this.prisma.property.update({
+      where: { id },
+      data: {
+        managerId: null,
+        manager: null,
+      },
+    });
+  }
+
+  async delete(id: string, companyId?: string, managerId?: string, ownerId?: string) {
+    await this.findOne(id, companyId, managerId, ownerId);
     return this.prisma.property.delete({
       where: { id },
     });
@@ -239,8 +373,9 @@ export class PropertiesService {
     dto: CreateUnitDto,
     companyId?: string,
     managerId?: string,
+    ownerId?: string,
   ) {
-    const property = await this.findOne(propertyId, companyId, managerId);
+    const property = await this.findOne(propertyId, companyId, managerId, ownerId);
 
     const unit = await this.prisma.propertyUnit.create({
       data: {
@@ -283,10 +418,12 @@ export class PropertiesService {
     dto: Partial<CreateUnitDto>,
     companyId?: string,
     managerId?: string,
+    ownerId?: string,
   ) {
     const propFilter: any = {};
     if (companyId) propFilter.companyId = companyId;
     if (managerId) propFilter.managerId = managerId;
+    if (ownerId) propFilter.ownerId = ownerId;
     const existing = await this.prisma.propertyUnit.findFirst({
       where: Object.keys(propFilter).length > 0 ? { id: unitId, property: propFilter } : { id: unitId },
     });
@@ -307,10 +444,11 @@ export class PropertiesService {
     });
   }
 
-  async deleteUnit(unitId: string, companyId?: string, managerId?: string) {
+  async deleteUnit(unitId: string, companyId?: string, managerId?: string, ownerId?: string) {
     const propFilter: any = {};
     if (companyId) propFilter.companyId = companyId;
     if (managerId) propFilter.managerId = managerId;
+    if (ownerId) propFilter.ownerId = ownerId;
     const existing = await this.prisma.propertyUnit.findFirst({
       where: Object.keys(propFilter).length > 0 ? { id: unitId, property: propFilter } : { id: unitId },
     });

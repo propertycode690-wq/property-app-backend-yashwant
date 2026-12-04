@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
@@ -20,6 +21,7 @@ export class TenantsService {
   private buildCompanyScopeWhere(
     companyId?: string,
     managerId?: string,
+    ownerId?: string,
   ): Prisma.TenantWhereInput | undefined {
     if (managerId) {
       return {
@@ -29,6 +31,20 @@ export class TenantsService {
               property: {
                 ...(companyId ? { companyId } : {}),
                 managerId,
+              },
+            },
+          },
+        },
+      };
+    }
+    if (ownerId) {
+      return {
+        leases: {
+          some: {
+            unit: {
+              property: {
+                ...(companyId ? { companyId } : {}),
+                ownerId,
               },
             },
           },
@@ -47,9 +63,9 @@ export class TenantsService {
     };
   }
 
-  async findAll(companyId?: string, managerId?: string) {
+  async findAll(companyId?: string, managerId?: string, ownerId?: string) {
     const tenants = await this.prisma.tenant.findMany({
-      where: this.buildCompanyScopeWhere(companyId, managerId),
+      where: this.buildCompanyScopeWhere(companyId, managerId, ownerId),
       include: {
         leases: {
           where: { status: 'ACTIVE' },
@@ -119,9 +135,18 @@ export class TenantsService {
     });
   }
 
-  async findOne(id: string, companyId?: string, managerId?: string) {
-    const scopeWhere = this.buildCompanyScopeWhere(companyId, managerId);
+  async findOne(id: string, companyId?: string, managerId?: string, ownerId?: string) {
+    const scopeWhere = this.buildCompanyScopeWhere(companyId, managerId, ownerId);
     const where: Prisma.TenantWhereInput = scopeWhere ? { AND: [{ id }, scopeWhere] } : { id };
+
+    const propPaymentFilter: Prisma.PropertyWhereInput | undefined =
+      companyId || managerId || ownerId
+        ? {
+            ...(companyId ? { companyId } : {}),
+            ...(managerId ? { managerId } : {}),
+            ...(ownerId ? { ownerId } : {}),
+          }
+        : undefined;
 
     const tenant = await this.prisma.tenant.findFirst({
       where,
@@ -135,13 +160,47 @@ export class TenantsService {
             },
           },
         },
-        user: true,
-        payments: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            fullName: true,
+            phone: true,
+            role: true,
+            companyId: true,
+            isVerified: true,
+          },
+        },
+        payments: propPaymentFilter
+          ? {
+              where: {
+                OR: [
+                  { invoice: { lease: { unit: { property: propPaymentFilter } } } },
+                  { invoiceId: null },
+                ],
+              },
+            }
+          : true,
       },
     });
 
     if (!tenant) {
       throw new NotFoundException(`Tenant with ID ${id} not found`);
+    }
+
+    if ((tenant as any).user && 'passwordHash' in (tenant as any).user) {
+      const { passwordHash: _ph, ...safeUser } = (tenant as any).user;
+      (tenant as any).user = safeUser;
+    }
+
+    if (ownerId) {
+      return {
+        ...tenant,
+        idNumber: null,
+        govIdFile: null,
+        incomeProofFile: null,
+        monthlyIncome: null,
+      };
     }
 
     return tenant;
@@ -186,8 +245,23 @@ export class TenantsService {
         });
         userId = createdUser.id;
       } else {
-        if (existingUser.companyId && existingUser.companyId !== resolvedCompanyId) {
+        if (existingUser.role !== UserRole.TENANT) {
+          throw new ConflictException(
+            'This email address belongs to an existing staff, manager, or owner account and cannot be linked to a tenant profile',
+          );
+        }
+        if (!existingUser.companyId || existingUser.companyId !== resolvedCompanyId) {
           throw new ForbiddenException('Cannot link a user belonging to another company');
+        }
+        if (existingUser.isVerified === false) {
+          throw new ForbiddenException('Cannot link an inactive or suspended user account');
+        }
+        const existingTenantProfile = await this.prisma.tenant.findFirst({
+          where: { userId: existingUser.id },
+          select: { id: true },
+        });
+        if (existingTenantProfile) {
+          throw new ConflictException('A tenant profile already exists for this email address');
         }
         userId = existingUser.id;
       }
@@ -253,6 +327,9 @@ export class TenantsService {
           },
         });
         targetUnitId = unit?.id;
+      }
+      if (!targetUnitId) {
+        throw new NotFoundException('Property unit not found');
       }
     } else if (targetUnitId) {
       const ownedUnit = await this.prisma.propertyUnit.findFirst({
@@ -404,6 +481,20 @@ export class TenantsService {
               property: {
                 ...(companyId ? { companyId } : {}),
                 ownerId: user.id,
+              },
+            },
+          },
+        },
+      };
+    }
+    if (role === 'STAFF' && user?.id) {
+      return {
+        leases: {
+          some: {
+            unit: {
+              property: {
+                ...(companyId ? { companyId } : {}),
+                staffAssignments: { some: { staffId: user.id } },
               },
             },
           },
@@ -607,8 +698,17 @@ export class TenantsService {
       include: { tenant: { select: { userId: true } } },
     });
     if (!existing) throw new NotFoundException('Package delivery not found');
-    if (user?.role?.toUpperCase() === 'TENANT' && existing.tenant.userId !== user.id) {
-      throw new ForbiddenException('Cannot modify another tenant package');
+    if (user?.role?.toUpperCase() === 'TENANT') {
+      if (existing.tenant.userId !== user.id) {
+        throw new ForbiddenException('Cannot modify another tenant package');
+      }
+      return this.prisma.packageDelivery.update({
+        where: { id },
+        data: {
+          status: 'COLLECTED',
+          collectedAt: new Date(),
+        },
+      });
     }
     return this.prisma.packageDelivery.update({
       where: { id },

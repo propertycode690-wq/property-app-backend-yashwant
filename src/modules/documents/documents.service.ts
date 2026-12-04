@@ -29,6 +29,30 @@ export function ensureDocumentsUploadDir(): void {
 export class DocumentsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private buildOwnerOrManagerScope(
+    companyId?: string,
+    user?: { id?: string; role?: string },
+  ): Prisma.StoredDocumentWhereInput | null {
+    const role = user?.role?.toUpperCase();
+    if (!user?.id || (role !== 'OWNER' && role !== 'PROPERTY_MANAGER')) {
+      return null;
+    }
+
+    const propFilter: Prisma.PropertyWhereInput = {
+      ...(companyId ? { companyId } : {}),
+      ...(role === 'OWNER' ? { ownerId: user.id } : { managerId: user.id }),
+    };
+
+    return {
+      OR: [
+        { property: propFilter },
+        { lease: { unit: { property: propFilter } } },
+        { tenant: { leases: { some: { unit: { property: propFilter } } } } },
+        { uploadedByUserId: user.id },
+      ],
+    };
+  }
+
   async findAll(companyId?: string, user?: { id?: string; role?: string }) {
     const where: Prisma.StoredDocumentWhereInput = {};
     if (companyId) {
@@ -40,8 +64,18 @@ export class DocumentsService {
         { tenant: { userId: user.id } },
         { lease: { tenant: { userId: user.id } } },
         { uploadedByUserId: user.id },
-        { category: { in: ['Policy', 'Policies', 'Notice', 'Notices'] } },
+        {
+          category: { in: ['Policy', 'Policies', 'Notice', 'Notices'] },
+          property: {
+            units: { some: { leases: { some: { tenant: { userId: user.id } } } } },
+          },
+        },
       ];
+    } else {
+      const scoped = this.buildOwnerOrManagerScope(companyId, user);
+      if (scoped?.OR) {
+        where.OR = scoped.OR;
+      }
     }
 
     return this.prisma.storedDocument.findMany({
@@ -56,7 +90,10 @@ export class DocumentsService {
     uploadedByUserId?: string,
     actorRole?: string,
   ): Promise<{ resolvedTenantId: string | null }> {
-    const isTenant = actorRole?.toUpperCase() === 'TENANT';
+    const normalizedRole = actorRole?.toUpperCase();
+    const isTenant = normalizedRole === 'TENANT';
+    const ownerId = normalizedRole === 'OWNER' ? uploadedByUserId : undefined;
+    const managerId = normalizedRole === 'PROPERTY_MANAGER' ? uploadedByUserId : undefined;
     if (isTenant) {
       const cat = (refs.category || '').trim().toLowerCase();
       if (['policy', 'policies', 'notice', 'notices'].includes(cat)) {
@@ -79,37 +116,54 @@ export class DocumentsService {
       }
     }
 
+    const basePropertyScope: Prisma.PropertyWhereInput = {
+      companyId,
+      ...(ownerId ? { ownerId } : {}),
+      ...(managerId ? { managerId } : {}),
+    };
+    const tenantScopedPropertyWhere: Prisma.PropertyWhereInput = {
+      ...basePropertyScope,
+      ...(isTenant && ownTenantId
+        ? { units: { some: { leases: { some: { tenantId: ownTenantId } } } } }
+        : {}),
+    };
+
     if (refs.propertyId) {
       const prop = await this.prisma.property.findFirst({
-        where: { id: refs.propertyId, companyId },
+        where: { id: refs.propertyId, ...tenantScopedPropertyWhere },
         select: { id: true },
       });
-      if (!prop) throw new NotFoundException('Referenced property not found in company');
+      if (!prop) throw new NotFoundException('Referenced property not found in authorized scope');
     }
     if (refs.tenantId) {
       const tenant = await this.prisma.tenant.findFirst({
-        where: {
-          id: refs.tenantId,
-          OR: [
-            { companyId },
-            { user: { companyId } },
-            { leases: { some: { unit: { property: { companyId } } } } },
-          ],
-        },
+        where: ownerId || managerId
+          ? {
+              id: refs.tenantId,
+              leases: { some: { unit: { property: basePropertyScope } } },
+            }
+          : {
+              id: refs.tenantId,
+              OR: [
+                { companyId },
+                { user: { companyId } },
+                { leases: { some: { unit: { property: { companyId } } } } },
+              ],
+            },
         select: { id: true },
       });
-      if (!tenant) throw new NotFoundException('Referenced tenant not found in company');
+      if (!tenant) throw new NotFoundException('Referenced tenant not found in authorized scope');
     }
     if (refs.leaseId) {
       const lease = await this.prisma.lease.findFirst({
         where: {
           id: refs.leaseId,
-          unit: { property: { companyId } },
+          unit: { property: basePropertyScope },
           ...(isTenant && uploadedByUserId ? { tenant: { userId: uploadedByUserId } } : {}),
         },
         select: { id: true },
       });
-      if (!lease) throw new NotFoundException('Referenced lease not found in company');
+      if (!lease) throw new NotFoundException('Referenced lease not found in authorized scope');
     }
 
     return { resolvedTenantId: isTenant ? ownTenantId : refs.tenantId || null };
@@ -142,6 +196,18 @@ export class DocumentsService {
     });
   }
 
+  private cleanupOrphanedFile(file?: UploadedMulterFile) {
+    if (!file?.filename) return;
+    const diskPath = join(DOCUMENTS_UPLOAD_DIR, file.filename);
+    if (existsSync(diskPath)) {
+      try {
+        unlinkSync(diskPath);
+      } catch {
+        // Ignore cleanup errors for transient files
+      }
+    }
+  }
+
   async uploadFile(
     file: UploadedMulterFile,
     dto: UploadDocumentDto,
@@ -150,42 +216,49 @@ export class DocumentsService {
     actorRole?: string,
   ) {
     if (!companyId) {
+      this.cleanupOrphanedFile(file);
       throw new ForbiddenException('Verified company context is required to upload a document');
     }
     if (!file) {
       throw new BadRequestException('A file is required');
     }
-    const { resolvedTenantId } = await this.validateDocumentRefs(
-      companyId,
-      dto,
-      uploadedByUserId,
-      actorRole,
-    );
 
-    const sizeKb = Math.max(1, Math.round(file.size / 1024));
-    const formattedSize = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
-
-    const created = await this.prisma.storedDocument.create({
-      data: {
+    try {
+      const { resolvedTenantId } = await this.validateDocumentRefs(
         companyId,
-        propertyId: dto.propertyId || null,
-        tenantId: resolvedTenantId,
-        leaseId: dto.leaseId || null,
-        uploadedByUserId: uploadedByUserId || null,
-        name: dto.name?.trim() || file.originalname,
-        category: dto.category?.trim() || 'General',
-        propertyName: dto.propertyName || null,
-        fileUrl: '',
-        storageKey: file.filename,
-        mimeType: file.mimetype || 'application/pdf',
-        fileSize: formattedSize,
-      },
-    });
+        dto,
+        uploadedByUserId,
+        actorRole,
+      );
 
-    return this.prisma.storedDocument.update({
-      where: { id: created.id },
-      data: { fileUrl: `/api/v1/documents/${created.id}/download` },
-    });
+      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+      const formattedSize = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+
+      const created = await this.prisma.storedDocument.create({
+        data: {
+          companyId,
+          propertyId: dto.propertyId || null,
+          tenantId: resolvedTenantId,
+          leaseId: dto.leaseId || null,
+          uploadedByUserId: uploadedByUserId || null,
+          name: dto.name?.trim() || file.originalname,
+          category: dto.category?.trim() || 'General',
+          propertyName: dto.propertyName || null,
+          fileUrl: '',
+          storageKey: file.filename,
+          mimeType: file.mimetype || 'application/pdf',
+          fileSize: formattedSize,
+        },
+      });
+
+      return await this.prisma.storedDocument.update({
+        where: { id: created.id },
+        data: { fileUrl: `/api/v1/documents/${created.id}/download` },
+      });
+    } catch (error) {
+      this.cleanupOrphanedFile(file);
+      throw error;
+    }
   }
 
   async getDownloadStream(
@@ -193,11 +266,29 @@ export class DocumentsService {
     companyId?: string,
     user?: { id?: string; role?: string },
   ) {
+    const scoped = this.buildOwnerOrManagerScope(companyId, user);
+    const where: Prisma.StoredDocumentWhereInput = {
+      id,
+      ...(companyId ? { companyId } : {}),
+      ...(scoped?.OR ? { OR: scoped.OR } : {}),
+    };
     const doc = await this.prisma.storedDocument.findFirst({
-      where: companyId ? { id, companyId } : { id },
+      where,
       include: {
         tenant: { select: { userId: true } },
         lease: { include: { tenant: { select: { userId: true } } } },
+        property: {
+          select: {
+            units: {
+              select: {
+                leases: {
+                  where: user?.id ? { tenant: { userId: user.id } } : undefined,
+                  select: { id: true },
+                },
+              },
+            },
+          },
+        },
       },
     });
     if (!doc) {
@@ -205,11 +296,14 @@ export class DocumentsService {
     }
 
     if (user?.role?.toUpperCase() === 'TENANT' && user.id) {
+      const isLeasedPropertyNotice =
+        ['Policy', 'Policies', 'Notice', 'Notices'].includes(doc.category) &&
+        Boolean(doc.property?.units?.some((u) => (u.leases?.length ?? 0) > 0));
       const isOwner =
         doc.tenant?.userId === user.id ||
         doc.lease?.tenant?.userId === user.id ||
         doc.uploadedByUserId === user.id ||
-        ['Policy', 'Policies', 'Notice', 'Notices'].includes(doc.category);
+        isLeasedPropertyNotice;
       if (!isOwner) {
         throw new ForbiddenException('You do not have permission to access this document');
       }
@@ -231,9 +325,14 @@ export class DocumentsService {
     };
   }
 
-  async remove(id: string, companyId?: string) {
+  async remove(id: string, companyId?: string, user?: { id?: string; role?: string }) {
+    const scoped = this.buildOwnerOrManagerScope(companyId, user);
     const existing = await this.prisma.storedDocument.findFirst({
-      where: companyId ? { id, companyId } : { id },
+      where: {
+        id,
+        ...(companyId ? { companyId } : {}),
+        ...(scoped?.OR ? { OR: scoped.OR } : {}),
+      },
     });
     if (!existing) throw new NotFoundException('Document not found');
 

@@ -10,6 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
+import { CreateUserDto, UpdateUserDto, UpdateUserStatusDto } from './dto/users.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CompanyScopeGuard } from '../../common/guards/company-scope.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -17,7 +18,6 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 
 @UseGuards(JwtAuthGuard, CompanyScopeGuard, RolesGuard)
-@Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
@@ -27,29 +27,30 @@ export class UsersController {
     requestedCompanyId?: string,
   ): string | undefined {
     if (user?.role?.toUpperCase() === 'SUPER_ADMIN') {
-      return requestedCompanyId || user?.companyId || undefined;
+      return requestedCompanyId || undefined;
     }
     return user?.companyId || undefined;
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Get()
   listUsers(
     @Query('companyId') companyId?: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @Query('role') role?: string,
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.usersService.listForCompany(this.resolveCompanyId(user, companyId));
+    return this.usersService.listForCompany(
+      this.resolveCompanyId(user, companyId),
+      role,
+      user?.id,
+      user?.role,
+    );
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Post()
   createUser(
-    @Body()
-    body: {
-      fullName: string;
-      email: string;
-      phone?: string;
-      role?: string;
-      password?: string;
-    },
+    @Body() body: CreateUserDto,
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
@@ -60,16 +61,11 @@ export class UsersController {
     );
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Patch(':id')
   updateUser(
     @Param('id') id: string,
-    @Body()
-    body: {
-      fullName?: string;
-      email?: string;
-      phone?: string;
-      role?: string;
-    },
+    @Body() body: UpdateUserDto,
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
@@ -82,10 +78,11 @@ export class UsersController {
     );
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Patch(':id/status')
   updateStatus(
     @Param('id') id: string,
-    @Body() body: { status: 'Active' | 'Suspended' | 'Revoked' },
+    @Body() body: UpdateUserStatusDto,
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
@@ -98,6 +95,7 @@ export class UsersController {
     );
   }
 
+  @Roles('SUPER_ADMIN', 'OWNER', 'PROPERTY_MANAGER')
   @Delete(':id')
   deleteUser(
     @Param('id') id: string,

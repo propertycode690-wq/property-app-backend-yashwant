@@ -31,14 +31,6 @@ async function main() {
   // 2. Demo Users matching frontend DEMO_ROLES in login.tsx
   const demoUsers = [
     {
-      id: 'usr-admin-001',
-      email: 'admin@gmail.com',
-      fullName: 'System Administrator',
-      role: UserRole.SUPER_ADMIN,
-      companyId: company.id,
-      phone: '(555) 000-0001',
-    },
-    {
       id: 'usr-superadmin-001',
       email: 'superadmin@whatslandlord.com',
       fullName: 'Platform Master',
@@ -77,14 +69,6 @@ async function main() {
       role: UserRole.STAFF,
       companyId: company.id,
       phone: '(555) 456-7890',
-    },
-    {
-      id: 'usr-collection-001',
-      email: 'recovery@whatslandlord.com',
-      fullName: 'Alex Morgan',
-      role: UserRole.COLLECTION,
-      companyId: company.id,
-      phone: '(555) 567-8901',
     },
   ];
 

@@ -46,9 +46,23 @@ export class ExpensesService {
     if (filters?.category) where.category = filters.category;
     if (filters?.paymentStatus) where.paymentStatus = filters.paymentStatus;
     if (filters?.startDate || filters?.endDate) {
+      let startDateObj: Date | undefined;
+      let endDateObj: Date | undefined;
+      if (filters.startDate) {
+        startDateObj = new Date(filters.startDate);
+        if (Number.isNaN(startDateObj.getTime())) {
+          throw new BadRequestException('Invalid startDate parameter');
+        }
+      }
+      if (filters.endDate) {
+        endDateObj = new Date(filters.endDate);
+        if (Number.isNaN(endDateObj.getTime())) {
+          throw new BadRequestException('Invalid endDate parameter');
+        }
+      }
       where.expenseDate = {
-        ...(filters.startDate ? { gte: new Date(filters.startDate) } : {}),
-        ...(filters.endDate ? { lte: new Date(filters.endDate) } : {}),
+        ...(startDateObj ? { gte: startDateObj } : {}),
+        ...(endDateObj ? { lte: endDateObj } : {}),
       };
     }
     if (filters?.search?.trim()) {
@@ -59,8 +73,10 @@ export class ExpensesService {
       ];
     }
 
-    const page = Math.max(1, Number(filters?.page || 1));
-    const limit = Math.min(100, Math.max(1, Number(filters?.limit || 50)));
+    const rawPage = Number(filters?.page ?? 1);
+    const rawLimit = Number(filters?.limit ?? 50);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 50;
 
     const [items, total] = await Promise.all([
       this.prisma.expense.findMany({
@@ -115,10 +131,19 @@ export class ExpensesService {
 
     if (dto.workOrderId) {
       const wo = await this.prisma.workOrder.findFirst({
-        where: { id: dto.workOrderId, request: { property: { companyId } } },
+        where: {
+          id: dto.workOrderId,
+          request: {
+            propertyId: dto.propertyId,
+            property: {
+              companyId,
+              ...(managerId ? { managerId } : {}),
+            },
+          },
+        },
         select: { id: true },
       });
-      if (!wo) throw new NotFoundException('Work order not found in company');
+      if (!wo) throw new NotFoundException('Work order not found on referenced property');
     }
 
     const paidAmount = dto.paidAmount ?? 0;

@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 
 /**
  * Global HTTP exception filter.
@@ -40,6 +41,46 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         message = exception.message;
         errorCode = HttpStatus[status] || 'UNKNOWN_ERROR';
       }
+    } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
+      switch (exception.code) {
+        case 'P2002':
+          status = HttpStatus.CONFLICT;
+          message = 'A record with these unique details already exists';
+          errorCode = 'CONFLICT';
+          break;
+        case 'P2003':
+          status = HttpStatus.BAD_REQUEST;
+          message = 'Referenced record does not exist or cannot be linked';
+          errorCode = 'BAD_REQUEST';
+          break;
+        case 'P2025':
+          status = HttpStatus.NOT_FOUND;
+          message = 'Requested record was not found';
+          errorCode = 'NOT_FOUND';
+          break;
+        case 'P2000':
+          status = HttpStatus.BAD_REQUEST;
+          message = 'One or more provided values exceed the allowed length';
+          errorCode = 'BAD_REQUEST';
+          break;
+        default:
+          status = HttpStatus.BAD_REQUEST;
+          message = 'Database request could not be completed';
+          errorCode = 'BAD_REQUEST';
+          break;
+      }
+
+      this.logger.warn(
+        `Prisma error ${exception.code} on ${request.method} ${request.url}: ${exception.message}`,
+      );
+    } else if (exception instanceof Prisma.PrismaClientValidationError) {
+      status = HttpStatus.BAD_REQUEST;
+      message = 'Invalid database query parameters';
+      errorCode = 'BAD_REQUEST';
+
+      this.logger.warn(
+        `Prisma validation error on ${request.method} ${request.url}: ${exception.message}`,
+      );
     } else {
       status = HttpStatus.INTERNAL_SERVER_ERROR;
       message = 'An unexpected error occurred';

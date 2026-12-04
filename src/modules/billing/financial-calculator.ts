@@ -50,8 +50,9 @@ export function calculateLateFee(
   }
 
   const rentCents = toCents(baseRentAmount);
+  const feeType = (policy.lateFeeType || '').toUpperCase();
   const feeCents =
-    policy.lateFeeType.toUpperCase() === 'FLAT'
+    feeType === 'FLAT' || feeType === 'FIXED'
       ? toCents(policy.lateFeeAmount)
       : Math.round((rentCents * toCents(policy.lateFeeAmount)) / 10000);
 

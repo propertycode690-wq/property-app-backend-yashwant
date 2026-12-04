@@ -1,6 +1,11 @@
 import { Controller, Get, Post, Patch, Delete, Body, Query, Param, UseGuards } from '@nestjs/common';
-import { PaymentMethod, PaymentStatus } from '@prisma/client';
 import { BillingService } from './billing.service';
+import {
+  CreateInvoiceDto,
+  QuotePaymentDto,
+  RecordPaymentDto,
+  UpdateInvoiceDto,
+} from './dto/billing.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CompanyScopeGuard } from '../../common/guards/company-scope.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -22,7 +27,7 @@ export class BillingController {
     return user?.companyId || undefined;
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION', 'OWNER', 'TENANT')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'TENANT')
   @Get('invoices')
   findAllInvoices(
     @Query('companyId') companyId?: string,
@@ -40,17 +45,17 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION')
+  @Roles('PROPERTY_MANAGER')
   @Post('invoices')
   createInvoice(
-    @Body() body: { leaseId: string; invoiceNo?: string; amount: number; dueDate: string },
+    @Body() body: CreateInvoiceDto,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
     const managerId = user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user?.id : undefined;
     return this.billingService.createInvoice(body, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION')
+  @Roles('PROPERTY_MANAGER')
   @Get('invoices/:id/late-fee-preview')
   previewLateFee(
     @Param('id') id: string,
@@ -60,7 +65,7 @@ export class BillingController {
     return this.billingService.previewLateFee(id, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION', 'OWNER', 'TENANT')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'TENANT')
   @Get('payments')
   findAllPayments(
     @Query('companyId') companyId?: string,
@@ -78,23 +83,16 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION', 'TENANT')
+  @Roles('PROPERTY_MANAGER', 'TENANT')
   @Post('payments/quote')
-  quotePayment(@Body() body: { amount: number; method?: PaymentMethod }) {
+  quotePayment(@Body() body: QuotePaymentDto) {
     return this.billingService.quotePayment(body.amount, body.method);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION')
+  @Roles('PROPERTY_MANAGER')
   @Post('payments')
   recordPayment(
-    @Body()
-    body: {
-      tenantId: string;
-      invoiceId?: string;
-      amount: number;
-      method?: PaymentMethod;
-      referenceNo?: string;
-    },
+    @Body() body: RecordPaymentDto,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
     const role = user?.role?.toUpperCase();
@@ -109,20 +107,23 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get('billing/owner-summary')
   getOwnerSummary(
     @Query('companyId') companyId?: string,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    const ownerId = user?.role?.toUpperCase() === 'OWNER' ? user?.id : undefined;
+    const role = user?.role?.toUpperCase();
+    const ownerId = role === 'OWNER' ? user?.id : undefined;
+    const managerId = role === 'PROPERTY_MANAGER' ? user?.id : undefined;
     return this.billingService.getOwnerFinancialSummary(
       this.resolveCompanyId(user, companyId),
       ownerId,
+      managerId,
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get('billing/dashboard')
   getDashboardStats(
     @Query('companyId') companyId?: string,
@@ -144,7 +145,7 @@ export class BillingController {
     return this.billingService.getSuperAdminSummary(user?.role);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get('billing/audit-ledger')
   getAuditLedger(
     @Query('companyId') companyId?: string,
@@ -160,7 +161,7 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get('billing/monthly-rent')
   getMonthlyRentSummary(
     @Query('companyId') companyId?: string,
@@ -176,16 +177,23 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'COLLECTION')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER')
   @Get('billing/monthly-expenses')
   getMonthlyExpensesSummary(
     @Query('companyId') companyId?: string,
-    @CurrentUser() user?: { role?: string; companyId?: string | null },
+    @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
-    return this.billingService.getMonthlyExpensesSummary(this.resolveCompanyId(user, companyId));
+    const role = user?.role?.toUpperCase();
+    const managerId = role === 'PROPERTY_MANAGER' ? user?.id : undefined;
+    const ownerId = role === 'OWNER' ? user?.id : undefined;
+    return this.billingService.getMonthlyExpensesSummary(
+      this.resolveCompanyId(user, companyId),
+      managerId,
+      ownerId,
+    );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION', 'OWNER', 'TENANT')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'TENANT')
   @Get('invoices/:id')
   getInvoice(
     @Param('id') id: string,
@@ -205,18 +213,18 @@ export class BillingController {
     );
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION')
+  @Roles('PROPERTY_MANAGER')
   @Patch('invoices/:id')
   updateInvoice(
     @Param('id') id: string,
-    @Body() body: { amount?: number; dueDate?: string; status?: PaymentStatus },
+    @Body() body: UpdateInvoiceDto,
     @CurrentUser() user?: { id?: string; role?: string; companyId?: string | null },
   ) {
     const managerId = user?.role?.toUpperCase() === 'PROPERTY_MANAGER' ? user?.id : undefined;
     return this.billingService.updateInvoice(id, body, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER')
+  @Roles('PROPERTY_MANAGER')
   @Delete('invoices/:id')
   deleteInvoice(
     @Param('id') id: string,
@@ -226,7 +234,7 @@ export class BillingController {
     return this.billingService.deleteInvoice(id, this.resolveCompanyId(user), managerId);
   }
 
-  @Roles('SUPER_ADMIN', 'ADMIN', 'PROPERTY_MANAGER', 'COLLECTION', 'OWNER', 'TENANT')
+  @Roles('SUPER_ADMIN', 'PROPERTY_MANAGER', 'OWNER', 'TENANT')
   @Get('payments/:id')
   getPayment(
     @Param('id') id: string,

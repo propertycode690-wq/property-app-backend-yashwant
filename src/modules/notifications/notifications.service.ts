@@ -5,6 +5,44 @@ import { PrismaService } from '../../database/prisma.service';
 export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async createNotification(input: {
+    userId: string;
+    title: string;
+    message: string;
+    type: string;
+    actionRoute?: string | null;
+    dedupeWindowMs?: number;
+  }) {
+    if (!input.userId) return null;
+
+    const windowMs = input.dedupeWindowMs ?? 60_000;
+    if (windowMs > 0) {
+      const recentSince = new Date(Date.now() - windowMs);
+      const existing = await this.prisma.notification.findFirst({
+        where: {
+          userId: input.userId,
+          type: input.type,
+          title: input.title,
+          message: input.message,
+          read: false,
+          createdAt: { gte: recentSince },
+        },
+        select: { id: true },
+      });
+      if (existing) return existing;
+    }
+
+    return this.prisma.notification.create({
+      data: {
+        userId: input.userId,
+        title: input.title,
+        message: input.message,
+        type: input.type,
+        actionRoute: input.actionRoute || null,
+      },
+    });
+  }
+
   async findAllForUser(userId: string) {
     const items = await this.prisma.notification.findMany({
       where: { userId },

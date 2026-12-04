@@ -31,10 +31,6 @@ export class RolesGuard implements CanActivate {
 
     const normalizedUserRole = user.role.toUpperCase().replace(/\s+/g, '_');
 
-    if (normalizedUserRole === 'SUPER_ADMIN') {
-      return true;
-    }
-
     const hasRole = requiredRoles.some(
       (role) => role.toUpperCase().replace(/\s+/g, '_') === normalizedUserRole,
     );
